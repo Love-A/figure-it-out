@@ -28,6 +28,13 @@
     copied for the next release keeps finding the same app; one copied to start another app,
     and given another displayName, is stopped until -AppId says which app it is.
 
+    Several package folders in one run are a batch. All of them are planned first - checked,
+    built, matched with their apps, nothing changed in Intune - and then reviewed one at a
+    time; the approved ones are published one after the other, unattended. What was approved
+    is what is published: a package whose app.json or .intunewin changed since its review is
+    left out. A batch file in Output\Batches keeps the decisions and the results, and -Batch
+    publishes what it approved and is not published yet.
+
     App settings come from an app.json manifest (see app.example.json) placed next to the
     installation source (or given via -ManifestPath). Sensible defaults are derived when
     possible, so an MSI or PSADT package can often be published without any manifest at all:
@@ -39,6 +46,16 @@
       - Name/publisher/version fall back to MSI metadata when available
     Non-MSI packages always need a detection rule in the manifest (file/registry/script). These
     defaults are Packwright.Package.ps1's, which the studio and Test-IntuneWinApp use as well.
+
+    Signs in app-only via an Entra app registration, configured in a gitignored '.secret' JSON
+    file next to this script (see '.secret.template'). Fields: AppId, TenantId, GraphThumbprint
+    (cert in the runner's cert store; preferred, esp. prod) and/or ClientSecret (dev
+    convenience; wins over the cert if set). Explicit parameters override '.secret' fields. If
+    neither '.secret' nor -ClientId is present, the script falls back to delegated interactive
+    sign-in — see -SignIn for how that prompt is shown, which matters as soon as the caller has
+    no console window.
+
+    The app is created without assignments — assign it in the portal (or extend this script).
 
     Can be run directly:  .\Publish-IntuneWinApp.ps1 -Path ".\Output\7-zip\Invoke-AppDeployToolkit.intunewin"
     or dot-sourced and used in a pipeline:  Build-IntuneWinApp -SourceFolder X -PassThru | Publish-IntuneWinApp
@@ -53,6 +70,17 @@
     Populated automatically when piping from Build-IntuneWinApp. Given without -Path, the folder
     is built first with Build-IntuneWinApp.ps1 next to this script, so one command builds and
     publishes; with -MetadataOnly, nothing is built and the folder alone is enough.
+
+    Several folders - or a wildcard that finds several - are a batch: planned together, reviewed
+    one package at a time, and the approved ones published one after the other. A name without
+    a folder is looked for in the studio's package folder (PackageRoot), then in the current one.
+    -WhatIf shows the plan and every review; -Confirm:$false publishes without a review.
+
+.PARAMETER Batch
+    A batch file a batch review wrote (Output\Batches). Publishes what it approved and is not
+    published yet - after a failure, or later - with the switches the batch was planned with,
+    each package checked first against what was approved: the same files, the same app, the
+    same settings changed. Asks nothing. Given alone.
 
 .PARAMETER ManifestPath
     Optional explicit path to an app.json manifest. If omitted, app.json is searched for in
@@ -83,30 +111,6 @@
                    sessions and hosts with no browser. The SDK writes that code to the
                    console, so a host without one will not show it
 
-.EXAMPLE
-    .\Publish-IntuneWinApp.ps1 -Path ".\Output\7-zip\Invoke-AppDeployToolkit.intunewin" -ManifestPath "C:\psadt\7-zip\app.json"
-
-.EXAMPLE
-    . .\Build-IntuneWinApp.ps1
-    . .\Publish-IntuneWinApp.ps1
-    Build-IntuneWinApp -SourceFolder "C:\psadt\7-zip" -PassThru | Publish-IntuneWinApp -WhatIf
-
-    Builds and shows what would be created in Intune without doing it.
-
-.NOTES
-    Author    : Love A
-    Requires  : Microsoft.Graph.Authentication (Connect-MgGraph/Invoke-MgGraphRequest)
-
-    Auth      : App-only via an Entra app registration, configured in a gitignored '.secret'
-                JSON file next to this script (see '.secret.template'). Fields: AppId, TenantId,
-                GraphThumbprint (cert in the runner's cert store; preferred, esp. prod) and/or
-                ClientSecret (dev convenience; wins over the cert if set). Explicit parameters
-                override '.secret' fields. If neither '.secret' nor -ClientId is present, the
-                script falls back to delegated interactive sign-in — see -SignIn for how that
-                prompt is shown, which matters as soon as the caller has no console window.
-    Permission: DeviceManagementApps.ReadWrite.All — Application permission (admin consent)
-                for app-only auth, or delegated for the interactive fallback.
-    The app is created without assignments — assign it in the portal (or extend this script).
 .PARAMETER Update
     Make the run idempotent: create the app when Intune does not have it, and when it
     does, upload a new content version to that same app and re-assert its metadata from
@@ -131,6 +135,16 @@
     say) is left as Intune has it. Implies -Update, and never creates an app.
 
 .EXAMPLE
+    .\Publish-IntuneWinApp.ps1 -Path ".\Output\7-zip\Invoke-AppDeployToolkit.intunewin" -ManifestPath "C:\psadt\7-zip\app.json"
+
+.EXAMPLE
+    . .\Build-IntuneWinApp.ps1
+    . .\Publish-IntuneWinApp.ps1
+    Build-IntuneWinApp -SourceFolder "C:\psadt\7-zip" -PassThru | Publish-IntuneWinApp -WhatIf
+
+    Builds and shows what would be created in Intune without doing it.
+
+.EXAMPLE
     Build-IntuneWinApp -SourceFolder "C:\psadt\7-zip" -PassThru |
         Publish-IntuneWinApp -Update -Confirm:$false
 
@@ -149,7 +163,26 @@
     Lists the settings Intune holds otherwise than app.json says, without changing them.
     Without -WhatIf it changes them, and the app keeps running the content it has.
 
-.VERSION
+.EXAMPLE
+    .\Publish-IntuneWinApp.ps1 -Update -SourceFolder 'VLC*', 'Notepad++*', 'Visual Studio Code'
+
+    A batch: the three packages in the studio's package folder are planned, reviewed one at a
+    time and the approved ones published one after the other.
+
+.EXAMPLE
+    .\Publish-IntuneWinApp.ps1 -Batch '.\Output\Batches\Batch 2026-11-09 141203.json'
+
+    Publishes what that review approved and is not published yet, as it was approved.
+
+.NOTES
+    Author    : Love A
+    Requires  : Microsoft.Graph.Authentication (Connect-MgGraph/Invoke-MgGraphRequest)
+    Permission: DeviceManagementApps.ReadWrite.All — Application permission (admin consent)
+                for app-only auth, or delegated for the interactive fallback.
+
+    Version history
+    2026-11-09 - 1.15 - Get-Help shows this help, not only the syntax
+    2026-11-09 - 1.14 - Several packages in one run, reviewed one at a time before any is published
     2026-11-03 - 1.13 - Return codes, a run time, uninstalling from the Company Portal and featuring in app.json, and its keys checked
     2026-11-03 - 1.12 - One command builds and publishes a folder, and app.json remembers the app it became
     2026-11-03 - 1.11 - Stops where the studio's checklist stops, and warns where it warns
@@ -175,7 +208,9 @@ param(
     [Parameter(Position = 1)]
     [string]$ManifestPath,
 
-    [string]$SourceFolder,
+    [string[]]$SourceFolder,
+
+    [string]$Batch,
 
     [string]$TenantId,
 
@@ -211,6 +246,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Packwright.Package.ps
 }
 . (Join-Path $PSScriptRoot 'Packwright.Package.ps1')
 
+# What a batch review asks: one choice of several, with the host's own prompt. Out here rather
+# than inside Publish-IntuneWinApp so that whatever hosts the review can stand in for it - the
+# self-test answers from a list. Returns the index of the choice made.
+function Read-PublishChoice {
+    param([string]$Caption, [string]$Message, [string[]]$Choices, [int]$Default = -1)
+    $options = [System.Collections.ObjectModel.Collection[System.Management.Automation.Host.ChoiceDescription]]::new()
+    foreach ($choice in $Choices) { $options.Add([System.Management.Automation.Host.ChoiceDescription]::new($choice)) }
+    $Host.UI.PromptForChoice($Caption, $Message, $options, $Default)
+}
+
 function Publish-IntuneWinApp {
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     param(
@@ -221,11 +266,16 @@ function Publish-IntuneWinApp {
         [Alias('IntuneWinFile', 'FullName')]
         [string]$Path,
 
+        # One package folder, or several: a batch, planned together, reviewed one package at a
+        # time and published one at a time
         [Parameter(ValueFromPipelineByPropertyName = $true)]
-        [string]$SourceFolder,
+        [string[]]$SourceFolder,
 
         [Parameter(Position = 1)]
         [string]$ManifestPath,
+
+        # A batch file a review wrote: publishes what it approved and is not published yet
+        [string]$Batch,
 
         [string]$TenantId,
 
@@ -257,6 +307,26 @@ function Publish-IntuneWinApp {
             }
             $Update = $true
         }
+
+        # Several packages are published from their folders alone, each to its own app, and a
+        # batch file with the switches it was planned with. Said before anyone signs in, and
+        # again for a wildcard that turns out to find several folders.
+        function Assert-BatchArgument {
+            if ($Path -or $ManifestPath) {
+                throw 'Several package folders are published from the folders alone: -Path and -ManifestPath name one package. Nothing was published.'
+            }
+            if ($AppId) {
+                throw ('-AppId names one app, and several package folders were given. In a batch each package goes to the app its app.json ' +
+                       'remembers or its name finds, and the review offers an app of a similar name. Nothing was published.')
+            }
+        }
+        if ($Batch -and (@($SourceFolder | Where-Object { "$_".Trim() }).Count -or $Path -or $ManifestPath -or $AppId -or $MetadataOnly -or $AllowDuplicateName)) {
+            throw ('-Batch publishes what a batch file approved, as it was planned - folders, -MetadataOnly and the rest included: give it alone. ' +
+                   '-WhatIf shows what it would publish.')
+        }
+        if (@($SourceFolder | Where-Object { "$_".Trim() }).Count -gt 1) { Assert-BatchArgument }
+        # A batch is reviewed package by package, unless -Confirm:$false says not to ask
+        $batchNoReview = $PSBoundParameters.ContainsKey('Confirm') -and -not [bool]$PSBoundParameters['Confirm']
 
         # Auto-loading usually finds it; ask explicitly so a module that is present but not
         # auto-discovered still loads, and keep the reason when the load itself fails.
@@ -347,8 +417,13 @@ function Publish-IntuneWinApp {
             $connect = @{ Scopes = @('DeviceManagementApps.ReadWrite.All'); NoWelcome = $true; ErrorAction = 'Stop' }
             if ($authTenantId) { $connect.TenantId = $authTenantId }
             if ($SignIn -eq 'DeviceCode') { $connect.UseDeviceCode = $true }
-            if ($SignIn -eq 'Browser' -and (Get-Command Set-MgGraphOption -ErrorAction SilentlyContinue)) {
-                Set-MgGraphOption -EnableLoginByWAM $false
+            $graphOption = Get-Command Set-MgGraphOption -ErrorAction SilentlyContinue
+            if ($SignIn -eq 'Browser' -and $graphOption) {
+                # The switch was renamed: newer Microsoft.Graph.Authentication (2.41 has it) takes
+                # -DisableLoginByWAM $true and no longer knows -EnableLoginByWAM. Calling the old
+                # name there fails, WAM stays on, and the prompt dies for want of a window.
+                if ($graphOption.Parameters.ContainsKey('DisableLoginByWAM')) { Set-MgGraphOption -DisableLoginByWAM $true }
+                elseif ($graphOption.Parameters.ContainsKey('EnableLoginByWAM')) { Set-MgGraphOption -EnableLoginByWAM $false }
             }
             try { Connect-MgGraph @connect }
             catch {
@@ -1099,11 +1174,22 @@ function Publish-IntuneWinApp {
             [pscustomobject]@{ Verified = -not $differences; Differences = $differences }
         }
 
+        # How the app a run goes to was found, for whoever reads the plan: the app named for this
+        # run (-AppId, or the one a batch review chose), the one app.json remembers, or by name
+        function Get-TargetSource {
+            param($Target, $Record)
+            if (-not $Target) { return '' }
+            if ($AppId) { return 'AppId' }
+            if ($Record -and "$($Target.id)" -eq $Record.AppId) { return 'Record' }
+            'Name'
+        }
+
         # An Intune Store app: nothing to build or upload. Intune itself installs the app through
         # its own copy of winget — which, unlike winget's command line, still works on devices
-        # where the Microsoft Store app is blocked — detects it and keeps it current.
-        function Publish-WinGetStoreApp {
-            param($Manifest, [string]$ManifestDir, [string]$ManifestFile)
+        # where the Microsoft Store app is blocked — detects it and keeps it current. Planned and
+        # run as a Win32 app is: the plan finds the app and what an update changes, the run does it.
+        function Get-StoreAppPlan {
+            param($Manifest, [string]$ManifestDir, [string]$ManifestFile, [string]$SourceFolder)
             $winget = $Manifest.winget
             if ("$($winget.source)" -ne 'msstore' -or -not "$($winget.id)".Trim()) {
                 throw "Only a Microsoft Store app can be published as an Intune Store app (app.json has source '$($winget.source)')."
@@ -1135,13 +1221,50 @@ function Publish-IntuneWinApp {
             # Neither the package nor the install context can be changed on an existing app
             $patch = [ordered]@{ '@odata.type' = '#microsoft.graph.winGetApp' }
             foreach ($key in $body.Keys) { if ($key -notin '@odata.type', 'packageIdentifier', 'installExperience') { $patch[$key] = $body[$key] } }
+            $current = $null
+            $changes = @()
             if ($target) {
                 $current = Get-IntuneAppState -Id $target.id
-                if ($current) { Write-AppChange -Changes @(Compare-AppState -Sent $patch -Held $current) }
+                if ($current) { $changes = @(Compare-AppState -Sent $patch -Held $current) }
             }
-            $action = if ($target) { "Update Intune Store app $($target.id) in tenant $tenant" } else { "Create Intune Store app in tenant $tenant" }
-            if (-not $PSCmdlet.ShouldProcess("$displayName ($($winget.id))", $action)) { return }
+            [pscustomobject]@{
+                PSTypeName    = 'Packwright.PublishPlan'
+                Kind          = 'Store'
+                Action        = $(if ($target) { 'Update' } else { 'Create' })
+                SourceFolder  = $SourceFolder
+                ManifestFile  = $ManifestFile
+                ManifestDir   = $ManifestDir
+                Manifest      = $Manifest
+                Path          = $null
+                DisplayName   = $displayName
+                Version       = ''
+                RunAs         = $runAs
+                Body          = $body
+                Patch         = $patch
+                AppBody       = $(if ($target) { $patch } else { $body })
+                Target        = $target
+                FoundBy       = Get-TargetSource -Target $target -Record $record
+                IsUpdate      = [bool]$target
+                MetadataOnly  = [bool]$MetadataOnly
+                Current       = $current
+                Changes       = @($changes)
+                Record        = $record
+                Tenant        = $tenant
+                ProcessTarget = "$displayName ($($winget.id))"
+                ProcessAction = $(if ($target) { "Update Intune Store app $($target.id) in tenant $tenant" } else { "Create Intune Store app in tenant $tenant" })
+            }
+        }
 
+        function Invoke-StoreAppPlan {
+            param($Plan)
+            $displayName  = $Plan.DisplayName
+            $target       = $Plan.Target
+            $patch        = $Plan.Patch
+            $body         = $Plan.Body
+            $tenant       = $Plan.Tenant
+            $record       = $Plan.Record
+            $ManifestFile = $Plan.ManifestFile
+            $winget       = $Plan.Manifest.winget
             if ($target) {
                 Invoke-MgGraphRequest -Method PATCH -Uri "$graphBase/deviceAppManagement/mobileApps/$($target.id)" `
                     -Body ($patch | ConvertTo-Json -Depth 10) -ContentType 'application/json' | Out-Null
@@ -1179,461 +1302,1216 @@ function Publish-IntuneWinApp {
                 Differences    = $check.Differences
             }
         }
-    }
 
-    process {
-        # .ProviderPath, never .Path — see the note in Build-IntuneWinApp.ps1 on UNC paths
-        if ($Path) { $Path = (Resolve-Path -LiteralPath $Path).ProviderPath }
+        # --- One package: the plan, and the run ------------------------------------------
+        # Everything up to the point where Intune is changed is the plan: app.json read and
+        # checked, the folder built, the app it goes to found, and the settings an update
+        # changes worked out. Nothing in Intune is changed by it, which is why -WhatIf is the
+        # plan alone and why a batch can plan every package before anyone is asked about any of
+        # them. The run then does what the plan says: what was reviewed is what is published.
+        # -TargetAppId is -AppId for this one package - the app a batch review chose for it -
+        # and -QuietBuild keeps the build to its log file while a batch plans several.
+        function Get-PublishPlan {
+            param([string]$Path, [string]$SourceFolder, [string]$ManifestPath, [string]$TargetAppId, [switch]$QuietBuild)
+            # A local $AppId, which Find-PublishTarget takes the app from; -AppId given to the
+            # whole run stays as it is for the next package
+            if ($TargetAppId) { $AppId = $TargetAppId }
 
-        # --- Locate and read manifest (app.json) ---
-        $manifest     = $null
-        $manifestDir  = $null
-        $manifestFile = $null
-        $candidates   = @()
-        if ($ManifestPath)  { $candidates += $ManifestPath }
-        if ($SourceFolder)  { $candidates += (Join-Path -Path $SourceFolder -ChildPath 'app.json') }
-        if ($Path)          { $candidates += (Join-Path -Path (Split-Path -Path $Path -Parent) -ChildPath 'app.json') }
-        foreach ($candidate in $candidates) {
-            if ($candidate -and (Test-Path -LiteralPath $candidate)) {
-                $resolved     = (Resolve-Path -LiteralPath $candidate).ProviderPath
-                $manifest     = Get-Content -LiteralPath $resolved -Raw | ConvertFrom-Json
-                $manifestDir  = Split-Path -Path $resolved -Parent
-                $manifestFile = $resolved
-                Write-Host "Using manifest: $resolved"
-                break
+            # .ProviderPath, never .Path — see the note in Build-IntuneWinApp.ps1 on UNC paths
+            if ($Path) { $Path = (Resolve-Path -LiteralPath $Path).ProviderPath }
+
+            # --- Locate and read manifest (app.json) ---
+            $manifest     = $null
+            $manifestDir  = $null
+            $manifestFile = $null
+            $candidates   = @()
+            if ($ManifestPath)  { $candidates += $ManifestPath }
+            if ($SourceFolder)  { $candidates += (Join-Path -Path $SourceFolder -ChildPath 'app.json') }
+            if ($Path)          { $candidates += (Join-Path -Path (Split-Path -Path $Path -Parent) -ChildPath 'app.json') }
+            foreach ($candidate in $candidates) {
+                if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+                    $resolved     = (Resolve-Path -LiteralPath $candidate).ProviderPath
+                    $manifest     = Get-Content -LiteralPath $resolved -Raw | ConvertFrom-Json
+                    $manifestDir  = Split-Path -Path $resolved -Parent
+                    $manifestFile = $resolved
+                    Write-Host "Using manifest: $resolved"
+                    break
+                }
             }
-        }
-        if ($ManifestPath -and -not $manifest) {
-            throw "Manifest not found: $ManifestPath"
-        }
-        # What app.json says that cannot be right stops the run before anything is built or
-        # created; a key nobody reads is said, since its setting would be left out unnoticed
-        $manifestProblems = @(Get-ManifestProblem -Manifest $manifest)
-        foreach ($problem in @($manifestProblems | Where-Object { $_.Severity -eq 'Warn' })) { Write-Warning $problem.Message }
-        $manifestBlocks = @($manifestProblems | Where-Object { $_.Severity -eq 'Block' })
-        if ($manifestBlocks) { throw ('Not published: ' + (($manifestBlocks | ForEach-Object { $_.Message }) -join ' ') + ' Nothing was created or changed.') }
-
-        # A WinGet package is checked against the organisation's sources first of all, and an
-        # Intune Store app has nothing to upload: it is published from app.json alone
-        if ($manifest.winget) { Assert-WinGetManifest -Manifest $manifest -ManifestDir $manifestDir }
-        if ("$($manifest.winget.delivery)" -eq 'store') {
-            if ($Path) {
-                throw "app.json describes an Intune Store app, which has no content to upload. Publish it with -ManifestPath alone, without '$Path'."
+            if ($ManifestPath -and -not $manifest) {
+                throw "Manifest not found: $ManifestPath"
             }
-            return Publish-WinGetStoreApp -Manifest $manifest -ManifestDir $manifestDir -ManifestFile $manifestFile
-        }
-        # One command for all of it: a package folder given without its .intunewin is built first,
-        # by Build-IntuneWinApp.ps1 beside this script, and what that built is published. Built
-        # under -WhatIf too: that writes the .intunewin and nothing else, and what an update would
-        # change is read out of it.
-        if (-not $Path -and -not $MetadataOnly -and $SourceFolder) {
-            $buildScript = Join-Path -Path $PSScriptRoot -ChildPath 'Build-IntuneWinApp.ps1'
-            if (-not (Test-Path -LiteralPath $buildScript)) {
-                throw "No .intunewin was given (-Path), and Build-IntuneWinApp.ps1 is not next to this script to build $SourceFolder with."
+            # What app.json says that cannot be right stops the run before anything is built or
+            # created; a key nobody reads is said, since its setting would be left out unnoticed
+            $manifestProblems = @(Get-ManifestProblem -Manifest $manifest)
+            foreach ($problem in @($manifestProblems | Where-Object { $_.Severity -eq 'Warn' })) { Write-Warning $problem.Message }
+            $manifestBlocks = @($manifestProblems | Where-Object { $_.Severity -eq 'Block' })
+            if ($manifestBlocks) { throw ('Not published: ' + (($manifestBlocks | ForEach-Object { $_.Message }) -join ' ') + ' Nothing was created or changed.') }
+
+            # A WinGet package is checked against the organisation's sources first of all, and an
+            # Intune Store app has nothing to upload: it is published from app.json alone
+            if ($manifest.winget) { Assert-WinGetManifest -Manifest $manifest -ManifestDir $manifestDir }
+            if ("$($manifest.winget.delivery)" -eq 'store') {
+                if ($Path) {
+                    throw "app.json describes an Intune Store app, which has no content to upload. Publish it with -ManifestPath alone, without '$Path'."
+                }
+                return Get-StoreAppPlan -Manifest $manifest -ManifestDir $manifestDir -ManifestFile $manifestFile -SourceFolder $SourceFolder
             }
-            Write-Host "Building $SourceFolder first..."
-            $built = @(& $buildScript -SourceFolder $SourceFolder -PassThru -WhatIf:$false -Confirm:$false) |
-                     Where-Object { $_.IntuneWinFile } | Select-Object -Last 1
-            if (-not $built) { throw "Building $SourceFolder gave no .intunewin to publish. Nothing was created." }
-            $Path = $built.IntuneWinFile
-        }
-        if (-not $Path -and -not $MetadataOnly) {
-            throw ('Path is required: the .intunewin file to publish, or -SourceFolder to build it first. Only an app.json for an ' +
-                   'Intune Store app is published without one, and -MetadataOnly needs none.')
-        }
-        if (-not $Path -and -not $manifest) {
-            throw '-MetadataOnly without the .intunewin takes the settings from app.json: pass -SourceFolder (the package folder) or -ManifestPath.'
-        }
-        # -MetadataOnly needs no .intunewin. Without one, the folder app.json is in says which
-        # file the package installs from (Select-SetupFile, as Build chooses it), and what only
-        # the package could tell is left as Intune has it, since the content it belongs with stays.
-        $meta          = if ($Path) { Get-IntuneWinMetadata -FilePath $Path }
-        $packageFolder = if ($SourceFolder) { $SourceFolder } elseif (-not $Path) { $manifestDir }
+            # One command for all of it: a package folder given without its .intunewin is built first,
+            # by Build-IntuneWinApp.ps1 beside this script, and what that built is published. Built
+            # under -WhatIf too: that writes the .intunewin and nothing else, and what an update would
+            # change is read out of it.
+            if (-not $Path -and -not $MetadataOnly -and $SourceFolder) {
+                $buildScript = Join-Path -Path $PSScriptRoot -ChildPath 'Build-IntuneWinApp.ps1'
+                if (-not (Test-Path -LiteralPath $buildScript)) {
+                    throw "No .intunewin was given (-Path), and Build-IntuneWinApp.ps1 is not next to this script to build $SourceFolder with."
+                }
+                Write-Host "Building $SourceFolder first..."
+                $buildArguments = @{ SourceFolder = $SourceFolder; PassThru = $true; WhatIf = $false; Confirm = $false }
+                if ($QuietBuild) { $buildArguments.Quiet = $true }
+                $built = @(& $buildScript @buildArguments) | Where-Object { $_.IntuneWinFile } | Select-Object -Last 1
+                if (-not $built) { throw "Building $SourceFolder gave no .intunewin to publish. Nothing was created." }
+                $Path = $built.IntuneWinFile
+            }
+            if (-not $Path -and -not $MetadataOnly) {
+                throw ('Path is required: the .intunewin file to publish, or -SourceFolder to build it first. Only an app.json for an ' +
+                       'Intune Store app is published without one, and -MetadataOnly needs none.')
+            }
+            if (-not $Path -and -not $manifest) {
+                throw '-MetadataOnly without the .intunewin takes the settings from app.json: pass -SourceFolder (the package folder) or -ManifestPath.'
+            }
+            # -MetadataOnly needs no .intunewin. Without one, the folder app.json is in says which
+            # file the package installs from (Select-SetupFile, as Build chooses it), and what only
+            # the package could tell is left as Intune has it, since the content it belongs with stays.
+            $meta          = if ($Path) { Get-IntuneWinMetadata -FilePath $Path }
+            $packageFolder = if ($SourceFolder) { $SourceFolder } elseif (-not $Path) { $manifestDir }
 
-        $setupFile = if ($meta) { $meta.SetupFile }
-                     elseif ($packageFolder) { (Select-SetupFile -Folder $packageFolder -InstallCommand "$($manifest.installCommandLine)").SetupFile }
-        $isPsadt   = ($setupFile -ieq 'Invoke-AppDeployToolkit.exe')
-        $msiInfo   = $meta.MsiInfo
-        # The MSI the package holds: the setup file's, as the .intunewin recorded it, or else the
-        # one MSI in the package folder — PSADT keeps it under Files\ (Find-PackageProductCode)
-        $packageCode = Get-FirstValue $msiInfo.MsiProductCode $(if ($packageFolder) { Find-PackageProductCode -Folder $packageFolder -SetupFile $setupFile })
+            $setupFile = if ($meta) { $meta.SetupFile }
+                         elseif ($packageFolder) { (Select-SetupFile -Folder $packageFolder -InstallCommand "$($manifest.installCommandLine)").SetupFile }
+            $isPsadt   = ($setupFile -ieq 'Invoke-AppDeployToolkit.exe')
+            $msiInfo   = $meta.MsiInfo
+            # The MSI the package holds: the setup file's, as the .intunewin recorded it, or else the
+            # one MSI in the package folder — PSADT keeps it under Files\ (Find-PackageProductCode)
+            $packageCode = Get-FirstValue $msiInfo.MsiProductCode $(if ($packageFolder) { Find-PackageProductCode -Folder $packageFolder -SetupFile $setupFile })
 
-        # PSADT packages: read AppVendor/AppName/AppVersion from the $adtSession block in
-        # Invoke-AppDeployToolkit.ps1 (requires SourceFolder, i.e. piping from the build or
-        # passing it explicitly). Empty values in the template are ignored.
-        $psadtMeta = if ($isPsadt -and $packageFolder) { Get-PsadtMetadata -Folder $packageFolder } else { @{} }
-        if ($psadtMeta.Count -gt 0) {
-            Write-Host ("PSADT metadata: " + (($psadtMeta.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)='$($_.Value)'" }) -join ', '))
-        }
+            # PSADT packages: read AppVendor/AppName/AppVersion from the $adtSession block in
+            # Invoke-AppDeployToolkit.ps1 (requires SourceFolder, i.e. piping from the build or
+            # passing it explicitly). Empty values in the template are ignored.
+            $psadtMeta = if ($isPsadt -and $packageFolder) { Get-PsadtMetadata -Folder $packageFolder } else { @{} }
+            if ($psadtMeta.Count -gt 0) {
+                Write-Host ("PSADT metadata: " + (($psadtMeta.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)='$($_.Value)'" }) -join ', '))
+            }
 
-        # --- Resolve app properties (manifest > PSADT > MSI metadata > defaults) ---
-        $displayName = Get-FirstValue $manifest.displayName $psadtMeta.AppName $meta.Name ([IO.Path]::GetFileNameWithoutExtension($Path))
-        if (-not $displayName) { throw "app.json in $manifestDir has no displayName, and without the .intunewin there is nothing else to name the app by." }
-        $publisher   = Get-FirstValue $manifest.publisher $psadtMeta.AppVendor $msiInfo.MsiPublisher
-        if (-not $publisher) {
-            $publisher = 'Unknown'
-            Write-Warning "No publisher found for '$displayName' — using 'Unknown'. Set 'publisher' in app.json or AppVendor in the PSADT script."
-        }
-        $version     = Get-FirstValue $manifest.version $psadtMeta.AppVersion $msiInfo.MsiProductVersion
+            # --- Resolve app properties (manifest > PSADT > MSI metadata > defaults) ---
+            $displayName = Get-FirstValue $manifest.displayName $psadtMeta.AppName $meta.Name ([IO.Path]::GetFileNameWithoutExtension($Path))
+            if (-not $displayName) { throw "app.json in $manifestDir has no displayName, and without the .intunewin there is nothing else to name the app by." }
+            $publisher   = Get-FirstValue $manifest.publisher $psadtMeta.AppVendor $msiInfo.MsiPublisher
+            if (-not $publisher) {
+                $publisher = 'Unknown'
+                Write-Warning "No publisher found for '$displayName' — using 'Unknown'. Set 'publisher' in app.json or AppVendor in the PSADT script."
+            }
+            $version     = Get-FirstValue $manifest.version $psadtMeta.AppVersion $msiInfo.MsiProductVersion
 
-        # What app.json leaves out is filled in as the studio and Test-IntuneWinApp fill it in
-        # (Get-SetupCommand): the standard PSADT commands, msiexec for an MSI, a script and the
-        # Uninstall script beside it. Never a vendor .exe's switches — those are a guess.
-        $derived      = Get-SetupCommand -Setup $setupFile -Folder $packageFolder -ProductCode $packageCode
-        $installCmd   = Get-FirstValue $manifest.installCommandLine $derived.Install
-        $uninstallCmd = Get-FirstValue $manifest.uninstallCommandLine $derived.Uninstall
-        if ($Path -and (-not $installCmd -or -not $uninstallCmd)) {
-            throw "Cannot derive install/uninstall command lines for '$displayName'. Add installCommandLine/uninstallCommandLine to app.json."
-        }
+            # What app.json leaves out is filled in as the studio and Test-IntuneWinApp fill it in
+            # (Get-SetupCommand): the standard PSADT commands, msiexec for an MSI, a script and the
+            # Uninstall script beside it. Never a vendor .exe's switches — those are a guess.
+            $derived      = Get-SetupCommand -Setup $setupFile -Folder $packageFolder -ProductCode $packageCode
+            $installCmd   = Get-FirstValue $manifest.installCommandLine $derived.Install
+            $uninstallCmd = Get-FirstValue $manifest.uninstallCommandLine $derived.Uninstall
+            if ($Path -and (-not $installCmd -or -not $uninstallCmd)) {
+                throw "Cannot derive install/uninstall command lines for '$displayName'. Add installCommandLine/uninstallCommandLine to app.json."
+            }
 
-        # --- Detection rules ---
-        $detection = $manifest.detection
-        $detectionRule = $null
-        if ($detection) {
-            switch ($detection.type) {
-                'msi' {
-                    $productCode = Get-FirstValue $detection.productCode $packageCode
-                    # Without the package there is no product code to take; the rule stays as it is
-                    if ($productCode -or $Path) {
+            # --- Detection rules ---
+            $detection = $manifest.detection
+            $detectionRule = $null
+            if ($detection) {
+                switch ($detection.type) {
+                    'msi' {
+                        $productCode = Get-FirstValue $detection.productCode $packageCode
+                        # Without the package there is no product code to take; the rule stays as it is
+                        if ($productCode -or $Path) {
+                            $detectionRule = @{
+                                '@odata.type'          = '#microsoft.graph.win32LobAppProductCodeDetection'
+                                productCode            = $productCode
+                                productVersionOperator = 'notConfigured'
+                                productVersion         = $null
+                            }
+                        }
+                    }
+                    'file' {
                         $detectionRule = @{
-                            '@odata.type'          = '#microsoft.graph.win32LobAppProductCodeDetection'
-                            productCode            = $productCode
-                            productVersionOperator = 'notConfigured'
-                            productVersion         = $null
+                            '@odata.type'        = '#microsoft.graph.win32LobAppFileSystemDetection'
+                            path                 = $detection.path
+                            fileOrFolderName     = $detection.fileOrFolderName
+                            check32BitOn64System = [bool]$detection.check32BitOn64System
+                            detectionType        = (Get-FirstValue $detection.detectionType 'exists')
+                            operator             = (Get-FirstValue $detection.operator 'notConfigured')
+                            detectionValue       = $detection.detectionValue
+                        }
+                    }
+                    'registry' {
+                        $detectionRule = @{
+                            '@odata.type'        = '#microsoft.graph.win32LobAppRegistryDetection'
+                            keyPath              = $detection.keyPath
+                            valueName            = $detection.valueName
+                            check32BitOn64System = [bool]$detection.check32BitOn64System
+                            detectionType        = (Get-FirstValue $detection.detectionType 'exists')
+                            operator             = (Get-FirstValue $detection.operator 'notConfigured')
+                            detectionValue       = $detection.detectionValue
+                        }
+                    }
+                    'script' {
+                        $scriptPath = $detection.scriptFile
+                        if ($manifestDir -and -not [IO.Path]::IsPathRooted($scriptPath)) {
+                            $scriptPath = Join-Path -Path $manifestDir -ChildPath $scriptPath
+                        }
+                        if (-not (Test-Path -LiteralPath $scriptPath)) { throw "Detection script not found: $scriptPath" }
+                        $detectionRule = @{
+                            '@odata.type'         = '#microsoft.graph.win32LobAppPowerShellScriptDetection'
+                            enforceSignatureCheck = [bool]$detection.enforceSignatureCheck
+                            runAs32Bit            = [bool]$detection.runAs32Bit
+                            scriptContent         = [Convert]::ToBase64String([IO.File]::ReadAllBytes($scriptPath))
+                        }
+                    }
+                    default { throw "Unknown detection type '$($detection.type)' in manifest (expected msi/file/registry/script)." }
+                }
+            }
+            elseif ($msiInfo) {
+                $detectionRule = @{
+                    '@odata.type'          = '#microsoft.graph.win32LobAppProductCodeDetection'
+                    productCode            = $msiInfo.MsiProductCode
+                    productVersionOperator = 'notConfigured'
+                    productVersion         = $null
+                }
+            }
+            elseif ($Path) {
+                throw "No detection rule for '$displayName'. Non-MSI packages need a 'detection' block in app.json (type: file/registry/script) — a registry rule on the app's uninstall key (DisplayVersion, operator greaterThanOrEqual) is usually the most robust for .exe installers."
+            }
+
+            # Intune accepts '1607'-style build numbers or 'Windows10_22H2'/'Windows11_22H2';
+            # anything else (e.g. bare '22H2') is rejected with 400 Unknown MinimumSupportedWindowsRelease
+            $minOsRelease = Get-FirstValue $manifest.minimumWindowsRelease '1607'
+            if ($minOsRelease -notmatch '^(\d{4}|Windows1[01]_\d{2}H\d)$') {
+                Write-Warning "minimumWindowsRelease '$minOsRelease' looks invalid — Intune expects e.g. '1607', 'Windows10_22H2' or 'Windows11_22H2'. The create call will likely fail."
+            }
+
+            # --- Build the win32LobApp body ---
+            # Without new content (-MetadataOnly) the file name and setup file stay those of the
+            # content the app has, and what could not be told without the package is left out, so
+            # Intune keeps what it has for it.
+            $appBody = [ordered]@{
+                '@odata.type'                  = '#microsoft.graph.win32LobApp'
+                displayName                    = $displayName
+                description                    = (Get-FirstValue $manifest.description $displayName)
+                publisher                      = $publisher
+            }
+            if (-not $MetadataOnly) {
+                $appBody.fileName      = [IO.Path]::GetFileName($Path)
+                $appBody.setupFilePath = $setupFile
+            }
+            if ($installCmd)   { $appBody.installCommandLine   = $installCmd }
+            if ($uninstallCmd) { $appBody.uninstallCommandLine = $uninstallCmd }
+            $appBody.installExperience = @{
+                runAsAccount          = (Get-FirstValue $manifest.runAsAccount 'system')
+                deviceRestartBehavior = (Get-FirstValue $manifest.restartBehavior 'suppress')
+            }
+            # How long Intune lets the install run (its own default is 60 minutes), and whether the
+            # Company Portal offers to uninstall it: each left as Intune has it unless app.json says
+            if ($null -ne $manifest.maxRunTimeInMinutes) { $appBody.installExperience.maxRunTimeInMinutes = [int]"$($manifest.maxRunTimeInMinutes)" }
+            if ($manifest.allowAvailableUninstall -is [bool]) { $appBody.allowAvailableUninstall = $manifest.allowAvailableUninstall }
+            $appBody.allowedArchitectures           = ConvertTo-AllowedArchitecture (Get-FirstValue $manifest.architecture 'x64')
+            $appBody.minimumSupportedWindowsRelease = $minOsRelease
+            if ($detectionRule) { $appBody.detectionRules = @($detectionRule) }
+            # Intune's own five, and whatever app.json adds or changes (Get-PackageReturnCode) — the
+            # codes Test-IntuneWinApp judges a test install by as well
+            $appBody.returnCodes = @(Get-PackageReturnCode -Manifest $manifest)
+            if ($version) { $appBody.displayVersion = "$version" }
+            Add-CommonAppProperty -Body $appBody -Manifest $manifest -ManifestDir $manifestDir
+
+            # --- Requirement rules ---
+            # A device that does not meet them reports the app as not applicable instead of trying
+            # to install it. A WinGet package uses one to wait for winget to be ready.
+            $requirementRules = @(foreach ($requirement in @($manifest.requirements)) {
+                if (-not $requirement) { continue }
+                if ("$($requirement.type)" -ne 'script') {
+                    throw "Unknown requirement type '$($requirement.type)' in manifest (expected script)."
+                }
+                $scriptPath = "$($requirement.scriptFile)"
+                if ($manifestDir -and -not [IO.Path]::IsPathRooted($scriptPath)) {
+                    $scriptPath = Join-Path -Path $manifestDir -ChildPath $scriptPath
+                }
+                if (-not (Test-Path -LiteralPath $scriptPath)) { throw "Requirement script not found: $scriptPath" }
+                [ordered]@{
+                    '@odata.type'         = '#microsoft.graph.win32LobAppPowerShellScriptRequirement'
+                    displayName           = (Get-FirstValue $requirement.displayName ([IO.Path]::GetFileName($scriptPath)))
+                    enforceSignatureCheck = [bool]$requirement.enforceSignatureCheck
+                    runAs32Bit            = [bool]$requirement.runAs32Bit
+                    runAsAccount          = (Get-FirstValue $requirement.runAsAccount 'system')
+                    scriptContent         = [Convert]::ToBase64String([IO.File]::ReadAllBytes($scriptPath))
+                    detectionType         = (Get-FirstValue $requirement.detectionType 'boolean')
+                    operator              = (Get-FirstValue $requirement.operator 'equal')
+                    detectionValue        = (Get-FirstValue $requirement.detectionValue 'true')
+                }
+            })
+            if ($requirementRules) { $appBody.requirementRules = $requirementRules }
+
+            # --- What can be shown to be wrong ---------------------------------------------
+            # The checks the studio's checklist makes (Get-PackageCheck), so a package published from
+            # here stops where one published from the studio stops — a command running a file the
+            # package does not hold, a detection rule that cannot match — and is warned about what
+            # a folder copied from the previous release carries over. What the folder holds is only
+            # judged when it is known for certain: -SourceFolder, which the build's output carries.
+            $checks = @{ Version = "$version"; SetupFile = "$setupFile"; PackageProductCode = "$packageCode"; DetectionBase = "$manifestDir" }
+            if ($SourceFolder) { $checks.Folder = $SourceFolder }
+            if ($installCmd)   { $checks.InstallCommand = $installCmd }
+            if ($uninstallCmd) { $checks.UninstallCommand = $uninstallCmd }
+            if ($detectionRule) {
+                # The rule as it goes out: an MSI rule with the product code it was given
+                $checks.Detection = if ("$($detection.type)" -eq 'msi' -or -not $detection) { @{ type = 'msi'; productCode = $detectionRule.productCode } } else { $detection }
+            }
+            $setupVersion = if ($msiInfo) { $msiInfo.MsiProductVersion }
+                            elseif ($SourceFolder -and (Get-SetupKind $setupFile) -eq 'exe') { (Get-SetupFileInfo -Path (Join-Path $SourceFolder $setupFile)).Version }
+            if ($setupVersion) { $checks.SetupVersion = "$setupVersion" }
+            $issues = @(Get-PackageCheck @checks)
+            foreach ($issue in @($issues | Where-Object { $_.Severity -eq 'Warn' })) { Write-Warning $issue.Message }
+            $blocking = @($issues | Where-Object { $_.Severity -eq 'Block' })
+            if ($blocking) {
+                throw ('Not published: ' + (($blocking | ForEach-Object { $_.Message.TrimEnd('.') + '.' }) -join ' ') + ' Nothing was created or changed.')
+            }
+
+            $tenant = (Get-MgContext).TenantId
+
+            # --- Create or update? -----------------------------------------------------
+            # app.json is the desired state. -Update makes running the same spec again
+            # idempotent: create the app when it is missing, otherwise add a new content
+            # version to the existing app and re-assert its metadata. Without -Update an
+            # existing app is left alone and publishing stops, so nobody creates a
+            # duplicate by re-running a publish.
+            $record = Get-PublishedRecord -Manifest $manifest -Tenant $tenant
+            $targetApp = Find-PublishTarget -DisplayName $displayName -ODataType 'win32LobApp' -TypeLabel 'a Win32 app' -Record $record
+            $isUpdate = [bool]$targetApp
+            $foundBy = Get-TargetSource -Target $targetApp -Record $record
+            if ($MetadataOnly -and -not $isUpdate) {
+                throw ("Intune has no Win32 app named '$displayName' to change. -MetadataOnly changes the settings of an app that is there; " +
+                       'publish it with its content first, or pass -AppId to name the app. Nothing was created.')
+            }
+            $dependencies = @(Resolve-AppDependency -Manifest $manifest)
+
+            # On an update, the settings it changes. Said before anything is changed, by whoever
+            # has the plan: a package published on its own at once, a batch in its review.
+            $current = $null
+            $changes = @()
+            if ($isUpdate) {
+                $current = Get-IntuneAppState -Id $targetApp.id
+                if ($current) { $changes = @(Compare-AppState -Sent $appBody -Held $current) }
+            }
+
+            $processAction = if ($MetadataOnly) {
+                "Change the settings of Win32 app $($targetApp.id) in tenant $tenant (v$($targetApp.displayVersion) -> v$version; nothing is uploaded)"
+            } elseif ($isUpdate) {
+                "Update Win32 app $($targetApp.id) in tenant $tenant (v$($targetApp.displayVersion) -> v$version, new content version)"
+            } else {
+                "Create Win32 app in Intune tenant $tenant"
+            }
+            $processTarget = if ($Path) { "$displayName ($([IO.Path]::GetFileName($Path)))" } else { $displayName }
+
+            [pscustomobject]@{
+                PSTypeName    = 'Packwright.PublishPlan'
+                Kind          = 'Win32'
+                Action        = $(if ($MetadataOnly) { 'MetadataOnly' } elseif ($isUpdate) { 'Update' } else { 'Create' })
+                SourceFolder  = $SourceFolder
+                ManifestFile  = $manifestFile
+                ManifestDir   = $manifestDir
+                Manifest      = $manifest
+                Path          = $Path
+                Meta          = $meta
+                DisplayName   = $displayName
+                Version       = $version
+                SetupFile     = $setupFile
+                PackageCode   = $packageCode
+                AppBody       = $appBody
+                Target        = $targetApp
+                FoundBy       = $foundBy
+                IsUpdate      = $isUpdate
+                MetadataOnly  = [bool]$MetadataOnly
+                Current       = $current
+                Changes       = @($changes)
+                Record        = $record
+                Tenant        = $tenant
+                Dependencies  = $dependencies
+                ProcessTarget = $processTarget
+                ProcessAction = $processAction
+            }
+        }
+
+        # The run: what a plan says, done. One package on its own is planned and run in one
+        # call; a batch runs the plans its review approved, as they were when approved.
+        function Invoke-PublishPlan {
+            param($Plan)
+            if ($Plan.Kind -eq 'Store') { return Invoke-StoreAppPlan -Plan $Plan }
+            $Path         = $Plan.Path
+            $MetadataOnly = $Plan.MetadataOnly
+            $displayName  = $Plan.DisplayName
+            $version      = $Plan.Version
+            $meta         = $Plan.Meta
+            $appBody      = $Plan.AppBody
+            $targetApp    = $Plan.Target
+            $isUpdate     = $Plan.IsUpdate
+            $current      = $Plan.Current
+            $dependencies = $Plan.Dependencies
+            $manifestFile = $Plan.ManifestFile
+            $record       = $Plan.Record
+            $tenant       = $Plan.Tenant
+
+            # Not $appId: PowerShell names are case-blind, so that would be the -AppId parameter, and
+            # the next package down the pipeline would update this one's app instead of its own
+            $publishedAppId = $null
+            $cvId = $null
+            if ($MetadataOnly) {
+                # --- Settings only: the app keeps the content it has ------------------------
+                $publishedAppId = $targetApp.id
+                $cvId = Get-FirstValue $current.committedContentVersion $targetApp.committedContentVersion
+                Write-Host "Changing the settings of Win32 app '$displayName' ($publishedAppId) — nothing is uploaded..."
+                try {
+                    Invoke-MgGraphRequest -Method PATCH -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId" `
+                        -Body ($appBody | ConvertTo-Json -Depth 20) -ContentType 'application/json' -ErrorAction Stop | Out-Null
+                }
+                catch { if (Test-GraphForbidden $_) { throw (Get-GraphForbiddenMessage -Action "change '$displayName'") }; throw }
+            }
+            else {
+                # --- 1. Create the app, or take over the existing one ----------------------
+                if ($isUpdate) {
+                    $publishedAppId = $targetApp.id
+                    Write-Host "Updating Win32 app '$displayName' ($publishedAppId) — uploading a new content version..."
+                }
+                else {
+                    Write-Host "Creating Win32 app '$displayName' in Intune..."
+                    $app = $null; $createError = $null
+                    try {
+                        $app = Invoke-MgGraphRequest -Method POST -Uri "$graphBase/deviceAppManagement/mobileApps" `
+                                   -Body ($appBody | ConvertTo-Json -Depth 20) -ContentType 'application/json' -ErrorAction Stop -ErrorVariable createError
+                    }
+                    catch { if (Test-GraphForbidden $_) { throw (Get-GraphForbiddenMessage -Action "create '$displayName'") }; throw }
+                    $publishedAppId = $app.id
+                    # No id means the POST reported an error instead of creating anything; going on
+                    # would upload content to a nonexistent app and blame the user for the leftovers.
+                    if ([string]::IsNullOrWhiteSpace($publishedAppId)) {
+                        if (Test-GraphForbidden $createError) { throw (Get-GraphForbiddenMessage -Action "create '$displayName'") }
+                        throw "Intune returned no app id for '$displayName' — the app was not created."
+                    }
+                    Write-Host "  App created: $publishedAppId"
+                }
+
+                $tempPayload = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath ("IntunePackage_{0}.bin" -f [guid]::NewGuid())
+                try {
+                    # --- 2. Content version + file entry ---
+                    $cv = Invoke-MgGraphRequest -Method POST -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId/microsoft.graph.win32LobApp/contentVersions" `
+                              -Body '{}' -ContentType 'application/json'
+                    $cvId = $cv.id
+
+                    $payload  = Export-IntuneWinPayload -FilePath $Path -Destination $tempPayload
+                    $fileBody = @{
+                        '@odata.type' = '#microsoft.graph.mobileAppContentFile'
+                        name          = [IO.Path]::GetFileName($Path)
+                        size          = [int64]$meta.UnencryptedContentSize
+                        sizeEncrypted = [int64]$payload.Length
+                        manifest      = $null
+                        isDependency  = $false
+                    }
+                    $contentFile = Invoke-MgGraphRequest -Method POST -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId/microsoft.graph.win32LobApp/contentVersions/$cvId/files" `
+                                       -Body ($fileBody | ConvertTo-Json) -ContentType 'application/json'
+                    $fileUri = "$graphBase/deviceAppManagement/mobileApps/$publishedAppId/microsoft.graph.win32LobApp/contentVersions/$cvId/files/$($contentFile.id)"
+
+                    # --- 3. Upload payload to Azure Storage ---
+                    $contentFile = Wait-IntuneFileState -Uri $fileUri -State 'azureStorageUriRequestSuccess'
+                    Write-Host ("  Uploading content ({0:N1} MB)..." -f ($payload.Length / 1MB))
+                    Send-IntuneAzureBlob -FilePath $tempPayload -SasUri $contentFile.azureStorageUri -FileUri $fileUri
+
+                    # --- 4. Commit with encryption info from the package ---
+                    $enc = $meta.EncryptionInfo
+                    $commitBody = @{
+                        fileEncryptionInfo = @{
+                            encryptionKey        = $enc.EncryptionKey
+                            macKey               = $enc.MacKey
+                            initializationVector = $enc.InitializationVector
+                            mac                  = $enc.Mac
+                            profileIdentifier    = $enc.ProfileIdentifier
+                            fileDigest           = $enc.FileDigest
+                            fileDigestAlgorithm  = $enc.FileDigestAlgorithm
+                        }
+                    }
+                    Invoke-MgGraphRequest -Method POST -Uri "$fileUri/commit" -Body ($commitBody | ConvertTo-Json -Depth 5) -ContentType 'application/json' | Out-Null
+                    Wait-IntuneFileState -Uri $fileUri -State 'commitFileSuccess' | Out-Null
+
+                    # --- 5. Point the app at the new content ----------------------------
+                    # On an update the whole desired state rides along, so app.json stays the
+                    # source of truth for metadata too. largeIcon is only part of the body when
+                    # the manifest names an icon, so an existing icon is never wiped by accident,
+                    # and assignments are not touched at all.
+                    $patchBody = [ordered]@{}
+                    if ($isUpdate) { foreach ($key in $appBody.Keys) { $patchBody[$key] = $appBody[$key] } }
+                    else           { $patchBody['@odata.type'] = '#microsoft.graph.win32LobApp' }
+                    $patchBody.committedContentVersion = "$cvId"
+                    Invoke-MgGraphRequest -Method PATCH -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId" `
+                        -Body ($patchBody | ConvertTo-Json -Depth 20) -ContentType 'application/json' | Out-Null
+                }
+                catch {
+                    if ($isUpdate) {
+                        # The app is only switched over in the final PATCH, so a failure here leaves
+                        # it serving the previous content version — retrying is safe.
+                        Write-Warning "App '$displayName' ($publishedAppId) still runs its previous content version; nothing was changed over. Safe to retry."
+                    }
+                    elseif ($publishedAppId) {
+                        # Only send anyone hunting through the portal when there is really something there.
+                        Write-Warning "App '$displayName' ($publishedAppId) was created but content upload did not complete — delete it in the portal before retrying."
+                    }
+                    if (Test-GraphForbidden $_) { throw (Get-GraphForbiddenMessage -Action "change '$displayName'") }
+                    throw
+                }
+                finally {
+                    if (Test-Path -LiteralPath $tempPayload) { Remove-Item -LiteralPath $tempPayload -Force -ErrorAction SilentlyContinue }
+                }
+            }
+
+            # Last, once the app is complete: a dependency that cannot be set leaves a working
+            # app that installs once its dependency is there, not a half-made one
+            if ($dependencies) {
+                try {
+                    Set-AppDependency -TargetAppId $publishedAppId -Dependencies $dependencies
+                    Write-Host ("  Depends on: " + (($dependencies | ForEach-Object { $_.Name }) -join ', '))
+                }
+                catch {
+                    Write-Warning ("'$displayName' is published, but its dependency on $(($dependencies | ForEach-Object { $_.Name }) -join ', ') " +
+                                   "could not be set: $($_.Exception.Message) Set it in the portal, or publish again with -Update.")
+                }
+            }
+
+            Write-Host $(if ($MetadataOnly) {
+                "  Done. '$displayName' has the settings from app.json and still runs content version $cvId; assignments were left as they were."
+            } elseif ($isUpdate) {
+                "  Done. '$displayName' now runs content version $cvId; assignments were left as they were."
+            } else {
+                "  Done. '$displayName' is published (no assignments yet)."
+            }) -ForegroundColor Green
+
+            # The app read back, against everything this run sent
+            $sent = [ordered]@{}
+            foreach ($key in $appBody.Keys) { $sent[$key] = $appBody[$key] }
+            if (-not $MetadataOnly) { $sent.committedContentVersion = "$cvId" }
+            $check = Confirm-AppState -Id $publishedAppId -Sent $sent
+            Save-PublishedRecord -ManifestFile $manifestFile -Tenant $tenant -Id $publishedAppId -DisplayName $displayName -Current $record
+
+            [pscustomobject]@{
+                Action         = if ($MetadataOnly) { 'MetadataUpdated' } elseif ($isUpdate) { 'Updated' } else { 'Created' }
+                AppId          = $publishedAppId
+                DisplayName    = $displayName
+                Version        = $version
+                ContentVersion = "$cvId"
+                TenantId       = $tenant
+                PortalUrl      = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$publishedAppId"
+                Verified       = $check.Verified
+                Differences    = $check.Differences
+            }
+        }
+
+        # --- Several packages: plan, review, run -----------------------------------------
+        # Several package folders in one run are planned first - each one checked, built and
+        # matched with its app in Intune, nothing changed there - and then reviewed one at a
+        # time: what it will do, the settings it changes, what it warns about. Only then are the
+        # approved ones published, one at a time and unattended, so whoever reviews is needed at
+        # the start and not between the uploads. What was approved is what is published: the run
+        # uploads the .intunewin that was reviewed, with the settings that were reviewed, and a
+        # package whose app.json or .intunewin has changed since is left for another review. A
+        # failure stops its own package; one that would stop every package the same way - the
+        # sign-in, a 403 - stops the rest. A batch file in Output\Batches keeps the decisions and
+        # what became of each package, and -Batch publishes what it approved and is not published
+        # yet: after a failure, or tonight.
+
+        # Where the studio keeps package folders (Settings, PackageRoot): a bare name given to
+        # -SourceFolder is looked for there first, so VLC* finds the VLC package from anywhere
+        function Get-PackageRoot {
+            $saved = $null
+            try {
+                $settings = Get-Content -LiteralPath (Join-Path $env:APPDATA 'Packwright\settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+                $saved = "$($settings.PackageRoot)".Trim()
+            }
+            catch { }
+            if ($saved) { $saved } else { Join-Path $env:USERPROFILE 'IntunePackages' }
+        }
+
+        # The package folders -SourceFolder names. A folder that is there is taken as written;
+        # anything else may be a wildcard, and a bare name is looked for in the package root
+        # first and then here. A name that finds nothing stops the run before anything is built.
+        function Resolve-PackageFolder {
+            param([string[]]$Value)
+            $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($item in @($Value | Where-Object { "$_".Trim() })) {
+                $found = @()
+                if (Test-Path -LiteralPath $item) {
+                    if (-not (Test-Path -LiteralPath $item -PathType Container)) {
+                        throw "-SourceFolder takes package folders, and $item is a file. Nothing was published."
+                    }
+                    $found = @((Resolve-Path -LiteralPath $item).ProviderPath)
+                }
+                else {
+                    $bare = -not [IO.Path]::IsPathRooted($item) -and $item -notmatch '[\\/]'
+                    $places = if ($bare) { @((Get-PackageRoot), (Get-Location).ProviderPath) } else { @('') }
+                    foreach ($place in $places) {
+                        $pattern = if ($place) { Join-Path -Path $place -ChildPath $item } else { $item }
+                        $found = @(Resolve-Path -Path $pattern -ErrorAction SilentlyContinue |
+                                   Where-Object { Test-Path -LiteralPath $_.ProviderPath -PathType Container } |
+                                   ForEach-Object { $_.ProviderPath })
+                        if ($found) { break }
+                    }
+                    if (-not $found) {
+                        throw ("No package folder matches '$item'" + $(if ($bare) { " (looked for in $($places -join ' and '))" } else { '' }) +
+                               '. Nothing was published.')
+                    }
+                }
+                foreach ($folder in $found) { if ($seen.Add($folder)) { $folder } }
+            }
+        }
+
+        function Get-FileSha256 {
+            param([string]$File)
+            if ($File -and (Test-Path -LiteralPath $File -PathType Leaf)) { (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash }
+        }
+
+        # One line of something long, for a table or a summary
+        function Get-ShortText {
+            param([string]$Text, [int]$Length = 110)
+            $line = ($Text -replace '\s*\r?\n\s*', ' ').Trim()
+            if ($line.Length -le $Length) { return $line }
+            $line.Substring(0, $Length - 3) + '...'
+        }
+
+        # Every app of one type in Intune - to find the one a package was published as and that
+        # has been renamed in the portal since, which a lookup by its name no longer finds
+        function Get-IntuneAppList {
+            param([string]$ODataType)
+            $uri = "$graphBase/deviceAppManagement/mobileApps?`$filter=" + [Uri]::EscapeDataString("isof('microsoft.graph.$ODataType')") +
+                   '&$select=id,displayName,displayVersion'
+            $apps = [System.Collections.Generic.List[object]]::new()
+            while ($uri) {
+                $page = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
+                foreach ($app in @($page.value)) { if ($app) { $apps.Add($app) } }
+                $uri = $page.'@odata.nextLink'
+            }
+            $apps.ToArray()
+        }
+
+        # Apps whose name holds this package's name, or is held in it: "Autopilot - Mapped drives"
+        # for "Mapped drives". The closest in length first, three at most.
+        function Find-SimilarApp {
+            param([string]$DisplayName, [object[]]$Apps)
+            $wanted = ($DisplayName -replace '\s+', ' ').Trim().ToLowerInvariant()
+            if ($wanted.Length -lt 4) { return }
+            @($Apps | Where-Object {
+                $held = ("$($_.displayName)" -replace '\s+', ' ').Trim().ToLowerInvariant()
+                $held.Length -ge 4 -and $held -ne $wanted -and ($held.Contains($wanted) -or $wanted.Contains($held))
+            } | Sort-Object { [Math]::Abs("$($_.displayName)".Length - $DisplayName.Length) } | Select-Object -First 3)
+        }
+
+        # A package the batch would create while Intune has an app of a similar name: the review
+        # offers to update that app instead. Intune's apps are listed once per batch and type, in
+        # -Cache. Not with -AllowDuplicateName, which asks for a new app.
+        function Set-BatchSimilar {
+            param($Entry, [hashtable]$Cache)
+            $Entry.Similar = @()
+            if ($null -eq $Cache -or -not $Entry.Plan -or $Entry.Plan.Target -or $AllowDuplicateName) { return }
+            $type = if ($Entry.Plan.Kind -eq 'Store') { 'winGetApp' } else { 'win32LobApp' }
+            if (-not $Cache.ContainsKey($type)) {
+                $Cache[$type] = try { @(Get-IntuneAppList -ODataType $type) }
+                                catch { Write-Warning "Intune's apps could not be listed to look for a similar name: $($_.Exception.Message)"; @() }
+            }
+            $Entry.Similar = @(Find-SimilarApp -DisplayName $Entry.Plan.DisplayName -Apps $Cache[$type])
+        }
+
+        # One package of a batch, planned. What the plan says along the way is kept instead of
+        # printed: its warnings are part of what is reviewed, and the rest is what a package
+        # published on its own says as it goes. One that cannot be published is an entry with
+        # the reason. -Path plans an .intunewin already built; -TargetAppId names the app.
+        function New-BatchEntry {
+            param([string]$Folder, [string]$Path, [string]$TargetAppId, [hashtable]$SimilarCache)
+            $captured = @(& {
+                try { Get-PublishPlan -Path $Path -SourceFolder $Folder -TargetAppId $TargetAppId -QuietBuild }
+                catch { [pscustomobject]@{ PSTypeName = 'Packwright.PlanError'; Message = $_.Exception.Message } }
+            } 3>&1 6>&1)
+            $plan    = $captured | Where-Object { $_.PSObject.TypeNames -contains 'Packwright.PublishPlan' } | Select-Object -Last 1
+            $failure = $captured | Where-Object { $_.PSObject.TypeNames -contains 'Packwright.PlanError' } | Select-Object -Last 1
+            $entry = [pscustomobject]@{
+                Folder         = $Folder
+                Name           = $(if ($plan) { (@($plan.DisplayName, $plan.Version) | Where-Object { "$_".Trim() }) -join ' ' } else { Split-Path -Leaf $Folder })
+                Plan           = $plan
+                Blocked        = $(if ($plan) { '' } elseif ($failure) { $failure.Message } else { 'It could not be planned.' })
+                Warnings       = @($captured | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+                Similar        = @()
+                ChosenAppId    = $TargetAppId
+                PackageSha256  = $(if ($plan) { Get-FileSha256 -File $plan.Path })
+                ManifestSha256 = $(if ($plan) { Get-FileSha256 -File $plan.ManifestFile })
+                Decision       = $(if ($plan) { '' } else { 'blocked' })
+                Status         = ''
+                Message        = ''
+                Result         = $null
+                PublishedAt    = ''
+            }
+            Set-BatchSimilar -Entry $entry -Cache $SimilarCache
+            $entry
+        }
+
+        # A package planned again in the review - after the studio, or for another app - keeps
+        # its place in the batch and takes on the new plan
+        function Update-BatchEntry {
+            param($Entry, $From)
+            foreach ($name in 'Name', 'Plan', 'Blocked', 'Warnings', 'Similar', 'ChosenAppId', 'PackageSha256', 'ManifestSha256') { $Entry.$name = $From.$name }
+            $Entry.Decision = ''
+        }
+
+        # What a batch file keeps of a package: what was decided, about what, and what became of it
+        function Format-BatchChange {
+            param($Plan)
+            if (-not $Plan) { return }
+            foreach ($change in @($Plan.Changes)) { "$($change.Property): $($change.Intune) -> $($change.Sent)" }
+        }
+
+        function ConvertTo-BatchRecord {
+            param($Entry)
+            $plan = $Entry.Plan
+            [ordered]@{
+                folder         = $Entry.Folder
+                name           = $Entry.Name
+                decision       = $Entry.Decision
+                action         = $(if ($plan) { $plan.Action })
+                appId          = $(if ($plan -and $plan.Target) { "$($plan.Target.id)" })
+                chosenAppId    = $(if ($Entry.ChosenAppId) { $Entry.ChosenAppId })
+                package        = $(if ($plan) { $plan.Path })
+                packageSha256  = $Entry.PackageSha256
+                manifest       = $(if ($plan) { $plan.ManifestFile })
+                manifestSha256 = $Entry.ManifestSha256
+                changes        = @(Format-BatchChange -Plan $plan)
+                warnings       = @($Entry.Warnings)
+                reason         = $(if ($Entry.Blocked) { $Entry.Blocked })
+                status         = $Entry.Status
+                message        = $Entry.Message
+                result         = $(if ($Entry.Result) {
+                                     [ordered]@{ action = $Entry.Result.Action; appId = $Entry.Result.AppId; contentVersion = $Entry.Result.ContentVersion
+                                                 portalUrl = $Entry.Result.PortalUrl; at = $Entry.PublishedAt }
+                                 })
+            }
+        }
+
+        function New-BatchDocument {
+            param([object[]]$Entries, [datetime]$Planned)
+            $context = Get-MgContext
+            [ordered]@{
+                packwright         = 'batch'
+                planned            = $Planned.ToString('s')
+                tenant             = "$($context.TenantId)"
+                account            = "$(Get-FirstValue $context.Account $context.ClientId)"
+                update             = [bool]$Update
+                metadataOnly       = [bool]$MetadataOnly
+                allowDuplicateName = [bool]$AllowDuplicateName
+                packages           = @($Entries | ForEach-Object { ConvertTo-BatchRecord -Entry $_ })
+            }
+        }
+
+        function Save-BatchFile {
+            param([string]$File, $Document)
+            try {
+                $null = New-Item -ItemType Directory -Path (Split-Path -Parent $File) -Force
+                ($Document | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $File -Encoding UTF8
+            }
+            catch { Write-Warning "The batch file $File could not be written: $($_.Exception.Message) What was approved is not kept for -Batch." }
+        }
+
+        # This script as the person running it would type it
+        function Get-SelfCommand {
+            if ((Get-Location).ProviderPath -eq $PSScriptRoot) { '.\Publish-IntuneWinApp.ps1' }
+            else { "& '$(Join-Path $PSScriptRoot 'Publish-IntuneWinApp.ps1')'" }
+        }
+
+        # --- What a review shows -----------------------------------------------------------
+        function Write-CardLine {
+            param([string]$Label, [string[]]$Text, [string]$Color)
+            $first = $true
+            foreach ($line in $Text) {
+                $prefix = if ($first) { '  {0,-10} ' -f $Label } else { ' ' * 13 }
+                if ($Color) { Write-Host ($prefix + $line) -ForegroundColor $Color } else { Write-Host ($prefix + $line) }
+                $first = $false
+            }
+        }
+
+        function Get-BatchInstallText {
+            param($Plan)
+            $runAs = if ($Plan.Kind -eq 'Store') { "$($Plan.RunAs)" } else { "$($Plan.AppBody.installExperience.runAsAccount)" }
+            $who = if ($runAs -eq 'user') { 'the signed-in user' } else { 'SYSTEM' }
+            $winget = $Plan.Manifest.winget
+            if ($winget -and "$($winget.id)".Trim()) {
+                $from = if ("$($winget.source)" -eq 'msstore') { 'the Microsoft Store' } else { 'the WinGet community repository' }
+                $what = if ("$($winget.version)".Trim()) { "$($winget.id) $($winget.version)" } else { "$($winget.id), the newest version" }
+                return ((@("$what from $from", "$($winget.architecture)".Trim(), "as $who") | Where-Object { $_ }) -join ', ')
+            }
+            "$(Get-ShortText "$($Plan.AppBody.installCommandLine)" 90), as $who"
+        }
+
+        function Get-BatchDetectionText {
+            param($Plan)
+            if ($Plan.Kind -eq 'Store') { return 'Intune detects the app itself, and keeps it up to date.' }
+            $detection = $Plan.Manifest.detection
+            if ($detection) {
+                $rule = if ("$($detection.type)" -eq 'msi') { @{ type = 'msi'; productCode = (Get-FirstValue $detection.productCode $Plan.PackageCode) } } else { $detection }
+                return (Test-DetectionRule -Detection $rule -BaseFolder $Plan.ManifestDir -PackageProductCode $Plan.PackageCode).Message
+            }
+            $code = @($Plan.AppBody.detectionRules | Where-Object { $_ })[0].productCode
+            if ($code) { return "Intune checks that the MSI product $code is installed." }
+            'app.json names none, and the app keeps the rule it has.'
+        }
+
+        function Write-BatchCard {
+            param($Entry, [int]$Number, [int]$Count)
+            $plan = $Entry.Plan
+            Write-Host ''
+            Write-Host ("--- $Number of $Count ").PadRight(78, '-') -ForegroundColor Cyan
+            Write-Host $Entry.Name
+            Write-Host $Entry.Folder -ForegroundColor DarkGray
+            Write-Host ''
+            if (-not $plan) {
+                Write-CardLine 'Blocked' $Entry.Blocked 'Red'
+                Write-Host ''
+                return
+            }
+            $target = $plan.Target
+            if (-not $target -and $Entry.Similar) {
+                Write-CardLine 'Intune' @("Creates a new app: no app is called '$($plan.DisplayName)', and app.json remembers none.",
+                                          'Apps in Intune with a similar name:') 'Yellow'
+                $number = 0
+                foreach ($app in $Entry.Similar) {
+                    $number++
+                    Write-CardLine '' ("  $number  $($app.id)  '$($app.displayName)'" + $(if ($app.displayVersion) { "  v$($app.displayVersion)" } else { '' })) 'Yellow'
+                }
+            }
+            elseif (-not $target) { Write-CardLine 'Intune' "Creates a new app, '$($plan.DisplayName)'." }
+            else {
+                $how = switch ($plan.FoundBy) { 'Record' { 'the app this folder was published as' } 'AppId' { 'the app chosen in this review' } default { 'found by its name' } }
+                $what = if ($plan.Action -eq 'MetadataOnly') { 'Changes the settings of' } else { 'Updates' }
+                Write-CardLine 'Intune' @("$what '$($target.displayName)' ($($target.id)), $how.",
+                                          $(if ($plan.Action -eq 'MetadataOnly') { 'Nothing is uploaded, and assignments are kept.' } else { 'Assignments are kept.' }))
+            }
+            $content = if ($plan.Kind -eq 'Store') { 'Nothing to upload: Intune gets the app from the Microsoft Store.' }
+                       elseif ($plan.MetadataOnly) { 'Nothing is uploaded; the app keeps the content it has.' }
+                       else { '{0}, {1:N2} MB, SHA-256 {2}' -f (Split-Path -Leaf $plan.Path), ((Get-Item -LiteralPath $plan.Path).Length / 1MB), (Get-ShortText "$($Entry.PackageSha256)" 19) }
+            Write-CardLine 'Content' $content
+            Write-CardLine 'Installs' (Get-BatchInstallText -Plan $plan)
+            Write-CardLine 'Detection' (Get-BatchDetectionText -Plan $plan)
+            $requirements = @($plan.AppBody.requirementRules | ForEach-Object { $_.displayName } | Where-Object { $_ })
+            if ($requirements) { Write-CardLine 'Requires' ($requirements -join ', ') }
+            if (-not $target) { Write-CardLine 'Settings' 'A new app gets every setting app.json gives.' }
+            elseif (-not $plan.Current) { Write-CardLine 'Settings' 'The app could not be read, so the settings this changes are not known.' 'Yellow' }
+            elseif (-not $plan.Changes) {
+                Write-CardLine 'Settings' $(if ($plan.Kind -eq 'Win32' -and -not $plan.MetadataOnly) { 'Intune already has every setting app.json gives; the content is what is new.' }
+                                            else { 'Intune already has every setting app.json gives.' })
+            }
+            else {
+                Write-CardLine 'Settings' (@('Settings this changes in Intune (now -> app.json):') + @(Format-BatchChange -Plan $plan | ForEach-Object { "  $_" }))
+            }
+            if ($Entry.Warnings) { Write-CardLine 'Warnings' $Entry.Warnings 'Yellow' } else { Write-CardLine 'Warnings' 'None.' }
+            Write-Host ''
+        }
+
+        # The batch at a glance, after planning: what each package would do in Intune
+        function Write-BatchTable {
+            param([object[]]$Entries)
+            $rows = @(foreach ($entry in $Entries) {
+                $plan = $entry.Plan
+                $intune = if (-not $plan) { '-' }
+                          elseif (-not $plan.Target) { 'create' }
+                          else {
+                              $how = switch ($plan.FoundBy) { 'Record' { 'remembered' } 'AppId' { 'chosen' } default { 'by name' } }
+                              "$(if ($plan.Action -eq 'MetadataOnly') { 'settings' } else { 'update' }), $how"
+                          }
+                $changes = if (-not $plan) { '-' }
+                           elseif (-not $plan.Target) { 'new app' }
+                           else {
+                               $parts = @()
+                               if ($plan.Kind -eq 'Win32' -and -not $plan.MetadataOnly) { $parts += 'content' }
+                               if (-not $plan.Current) { $parts += 'settings unknown' }
+                               elseif ($plan.Changes.Count) { $parts += "$($plan.Changes.Count) setting$(if ($plan.Changes.Count -ne 1) { 's' })" }
+                               if ($parts) { $parts -join ', ' } else { 'nothing' }
+                           }
+                $checks = if (-not $plan) { 'blocked' }
+                          else {
+                              $notes = @(if ($entry.Warnings) { "$($entry.Warnings.Count) warning$(if ($entry.Warnings.Count -ne 1) { 's' })" }
+                                         if ($entry.Similar) { 'similar name' })
+                              if ($notes) { $notes -join ', ' } else { 'ok' }
+                          }
+                [pscustomobject]@{
+                    Name    = $entry.Name; Intune = $intune; Changes = $changes; Checks = $checks
+                    Color   = $(if (-not $plan) { 'Red' } elseif ($checks -ne 'ok') { 'Yellow' } else { '' })
+                }
+            })
+            $widths = foreach ($column in 'Name', 'Intune', 'Changes') {
+                [Math]::Min(44, [Math]::Max(7, ($rows | ForEach-Object { "$($_.$column)".Length } | Measure-Object -Maximum).Maximum))
+            }
+            $format = "  {0,-$($widths[0])}  {1,-$($widths[1])}  {2,-$($widths[2])}  {3}"
+            Write-Host ($format -f 'Package', 'Intune', 'Changes', 'Checks') -ForegroundColor DarkGray
+            foreach ($row in $rows) {
+                $line = $format -f (Get-ShortText $row.Name $widths[0]), $row.Intune, $row.Changes, $row.Checks
+                if ($row.Color) { Write-Host $line -ForegroundColor $row.Color } else { Write-Host $line }
+            }
+            foreach ($entry in @($Entries | Where-Object { -not $_.Plan })) {
+                Write-Host ''
+                Write-Host "  $($entry.Name): $($entry.Blocked)" -ForegroundColor Red
+            }
+        }
+
+        # One choice in the review, asked through Read-PublishChoice. A PowerShell that cannot
+        # ask - one started -NonInteractive, a scheduled task - is told how to do without.
+        function Read-BatchChoice {
+            param([string]$Message, [string[]]$Choices)
+            try { Read-PublishChoice -Caption '' -Message $Message -Choices $Choices -Default -1 }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch {
+                throw ("A batch is reviewed one package at a time, and this PowerShell cannot ask: $($_.Exception.Message) " +
+                       'Review it from a console window, or pass -Confirm:$false to publish every package that can be published, ' +
+                       'without a review. Nothing was published.')
+            }
+        }
+
+        # Package by package: the card, and a choice - approve it, skip it, update an app of a
+        # similar name instead of creating one, or open it in the studio to change it, after
+        # which it is planned again and shown again. Quitting leaves the rest unreviewed.
+        function Invoke-BatchReview {
+            param([object[]]$Entries, [hashtable]$SimilarCache)
+            $studio = Join-Path $PSScriptRoot 'Packwright.ps1'
+            $canOpenStudio = (Test-Path -LiteralPath $studio) -and [Environment]::UserInteractive
+            for ($i = 0; $i -lt $Entries.Count; $i++) {
+                $entry = $Entries[$i]
+                while (-not $entry.Decision) {
+                    Write-BatchCard -Entry $entry -Number ($i + 1) -Count $Entries.Count
+                    $choices = [System.Collections.Generic.List[object]]::new()
+                    if ($entry.Plan) {
+                        $choices.Add(@{ Label = $(if (-not $entry.Plan.Target -and $entry.Similar) { '&Create a new app' } else { '&Approve' }); Do = 'approve' })
+                        $number = 0
+                        foreach ($app in $entry.Similar) { $number++; $choices.Add(@{ Label = "&$number Update $($app.id) instead"; Do = "app:$($app.id)" }) }
+                    }
+                    $choices.Add(@{ Label = '&Skip'; Do = 'skip' })
+                    if ($canOpenStudio) { $choices.Add(@{ Label = '&Open in the studio'; Do = 'studio' }) }
+                    $choices.Add(@{ Label = '&Quit the review'; Do = 'quit' })
+                    $message = if ($entry.Plan) { 'Publish this package?' } else { 'This package cannot be published as it is.' }
+                    $answer = $choices[(Read-BatchChoice -Message $message -Choices @($choices | ForEach-Object { $_.Label }))].Do
+                    switch -Wildcard ($answer) {
+                        'approve' { $entry.Decision = 'approved' }
+                        'skip'    { $entry.Decision = $(if ($entry.Plan) { 'skipped' } else { 'blocked' }) }
+                        'quit'    {
+                            foreach ($rest in $Entries) { if (-not $rest.Decision) { $rest.Decision = $(if ($rest.Plan) { 'not reviewed' } else { 'blocked' }) } }
+                            return
+                        }
+                        'studio'  {
+                            Write-Host "Opening $($entry.Folder) in the studio. Close the studio to come back here: the package is then planned again." -ForegroundColor Cyan
+                            Start-Process -FilePath (Get-Process -Id $PID).Path -Wait `
+                                -ArgumentList ('-NoProfile -STA -File "{0}" -SourceFolder "{1}"' -f $studio, $entry.Folder)
+                            Update-BatchEntry -Entry $entry -From (New-BatchEntry -Folder $entry.Folder -SimilarCache $SimilarCache)
+                        }
+                        'app:*'   {
+                            $chosen = $answer.Substring(4)
+                            Update-BatchEntry -Entry $entry -From (New-BatchEntry -Folder $entry.Folder -Path "$($entry.Plan.Path)" -TargetAppId $chosen -SimilarCache $SimilarCache)
                         }
                     }
                 }
-                'file' {
-                    $detectionRule = @{
-                        '@odata.type'        = '#microsoft.graph.win32LobAppFileSystemDetection'
-                        path                 = $detection.path
-                        fileOrFolderName     = $detection.fileOrFolderName
-                        check32BitOn64System = [bool]$detection.check32BitOn64System
-                        detectionType        = (Get-FirstValue $detection.detectionType 'exists')
-                        operator             = (Get-FirstValue $detection.operator 'notConfigured')
-                        detectionValue       = $detection.detectionValue
+            }
+        }
+
+        # --- Running what was approved -------------------------------------------------------
+        # The files a package was approved with, still the same: the .intunewin that was reviewed
+        # (another build has another hash, its encryption keys being new each time) and app.json
+        function Get-BatchDrift {
+            param([string]$Package, [string]$PackageSha256, [string]$Manifest, [string]$ManifestSha256)
+            if ($Package -and -not (Test-Path -LiteralPath $Package -PathType Leaf)) {
+                return "The .intunewin that was approved, $Package, is not there any more."
+            }
+            if ($Package -and (Get-FileSha256 -File $Package) -ne $PackageSha256) {
+                return "$(Split-Path -Leaf $Package) is not the one that was approved: it was built again, or changed, since."
+            }
+            if ($Manifest -and -not (Test-Path -LiteralPath $Manifest -PathType Leaf)) {
+                return "The app.json that was approved, $Manifest, is not there any more."
+            }
+            if ($Manifest -and (Get-FileSha256 -File $Manifest) -ne $ManifestSha256) {
+                return 'app.json was changed after the package was approved.'
+            }
+        }
+
+        # A failure that would fail every package the same way, so the rest are not tried
+        function Test-BatchStop {
+            param($ErrorRecord)
+            (Test-GraphForbidden $ErrorRecord) -or "$ErrorRecord" -match 'Authentication needed|Not connected to Microsoft Graph|\b401\b|Unauthorized'
+        }
+
+        # One approved package published, as a package on its own is - its messages as they come -
+        # with any error taken as this package's failure rather than the end of the batch
+        function Invoke-BatchPublish {
+            param($Plan)
+            try {
+                $output = @(& { $ErrorActionPreference = 'Stop'; Invoke-PublishPlan -Plan $Plan })
+                [pscustomobject]@{
+                    Status = 'published'; Message = ''; Stop = $false
+                    Result = ($output | Where-Object { $_ -and $_.PSObject.Properties['AppId'] } | Select-Object -Last 1)
+                }
+            }
+            catch {
+                Write-Host "  Failed: $($_.Exception.Message)" -ForegroundColor Red
+                [pscustomobject]@{ Status = 'failed'; Message = $_.Exception.Message; Result = $null; Stop = [bool](Test-BatchStop $_) }
+            }
+        }
+
+        function Invoke-BatchRun {
+            param([object[]]$Entries, [object[]]$AllEntries, [string]$BatchFile, [datetime]$Planned)
+            $stopped = ''
+            for ($i = 0; $i -lt $Entries.Count; $i++) {
+                $entry = $Entries[$i]
+                Write-Host ''
+                Write-Host ('[{0}/{1}] {2}' -f ($i + 1), $Entries.Count, $entry.Name) -ForegroundColor Cyan
+                $drift = Get-BatchDrift -Package "$($entry.Plan.Path)" -PackageSha256 "$($entry.PackageSha256)" `
+                             -Manifest "$($entry.Plan.ManifestFile)" -ManifestSha256 "$($entry.ManifestSha256)"
+                if ($stopped) {
+                    $entry.Status = 'not run'
+                    $entry.Message = $stopped
+                    Write-Host "  Not run: $stopped" -ForegroundColor Yellow
+                }
+                elseif ($drift) {
+                    $entry.Status = 'changed'
+                    $entry.Message = "$drift It was not published; plan and review it again."
+                    Write-Host "  $($entry.Message)" -ForegroundColor Yellow
+                }
+                else {
+                    $outcome = Invoke-BatchPublish -Plan $entry.Plan
+                    $entry.Status = $outcome.Status
+                    $entry.Message = $outcome.Message
+                    $entry.Result = $outcome.Result
+                    if ($outcome.Result) { $entry.PublishedAt = (Get-Date).ToString('s'); $outcome.Result }
+                    if ($outcome.Stop) { $stopped = "$($entry.Name) failed on the sign-in or on permissions, which would stop every package the same way." }
+                }
+                Save-BatchFile -File $BatchFile -Document (New-BatchDocument -Entries $AllEntries -Planned $Planned)
+            }
+        }
+
+        function Get-BatchOutcome {
+            param($Record)
+            $result = $Record.result
+            switch ("$($Record.status)") {
+                'published' {
+                    $what = switch ("$($result.action)") { 'Created' { 'created' } 'MetadataUpdated' { 'settings changed' } default { 'updated' } }
+                    return [pscustomobject]@{
+                        Text  = "Published: $what, app $($result.appId)" + $(if ("$($result.contentVersion)") { ", content version $($result.contentVersion)" } else { '' })
+                        Color = 'Green'
                     }
                 }
-                'registry' {
-                    $detectionRule = @{
-                        '@odata.type'        = '#microsoft.graph.win32LobAppRegistryDetection'
-                        keyPath              = $detection.keyPath
-                        valueName            = $detection.valueName
-                        check32BitOn64System = [bool]$detection.check32BitOn64System
-                        detectionType        = (Get-FirstValue $detection.detectionType 'exists')
-                        operator             = (Get-FirstValue $detection.operator 'notConfigured')
-                        detectionValue       = $detection.detectionValue
-                    }
+                'failed'  { return [pscustomobject]@{ Text = "Failed: $(Get-ShortText "$($Record.message)")"; Color = 'Red' } }
+                'changed' { return [pscustomobject]@{ Text = "Not published: $(Get-ShortText "$($Record.message)")"; Color = 'Yellow' } }
+                'not run' { return [pscustomobject]@{ Text = 'Not run: an earlier package failed on the sign-in or on permissions'; Color = 'Yellow' } }
+                'pending' { return [pscustomobject]@{ Text = 'Approved, not published yet'; Color = 'Yellow' } }
+            }
+            switch ("$($Record.decision)") {
+                'blocked'      { [pscustomobject]@{ Text = "Blocked: $(Get-ShortText "$($Record.reason)")"; Color = 'Red' } }
+                'skipped'      { [pscustomobject]@{ Text = 'Skipped in the review'; Color = 'DarkGray' } }
+                'not reviewed' { [pscustomobject]@{ Text = 'Not reviewed'; Color = 'DarkGray' } }
+                default        { [pscustomobject]@{ Text = "$($Record.decision)"; Color = 'Gray' } }
+            }
+        }
+
+        function Write-BatchSummary {
+            param([object[]]$Records, [string]$BatchFile, [datetime]$Started)
+            $took = (Get-Date) - $Started
+            $counts = [ordered]@{
+                'published'              = @($Records | Where-Object { "$($_.status)" -eq 'published' }).Count
+                'failed'                 = @($Records | Where-Object { "$($_.status)" -eq 'failed' }).Count
+                'changed since approved' = @($Records | Where-Object { "$($_.status)" -eq 'changed' }).Count
+                'not run'                = @($Records | Where-Object { "$($_.status)" -eq 'not run' }).Count
+                'not published yet'      = @($Records | Where-Object { "$($_.status)" -eq 'pending' }).Count
+                'skipped'                = @($Records | Where-Object { "$($_.decision)" -in 'skipped', 'not reviewed' }).Count
+                'blocked'                = @($Records | Where-Object { "$($_.decision)" -eq 'blocked' }).Count
+            }
+            $said = @($counts.GetEnumerator() | Where-Object { $_.Value } | ForEach-Object { "$($_.Value) $($_.Key)" })
+            Write-Host ''
+            Write-Host ('Batch finished in {0} min {1} s: {2}.' -f [int][Math]::Floor($took.TotalMinutes), $took.Seconds, ($said -join ', ')) -ForegroundColor Cyan
+            $width = [Math]::Min(44, [Math]::Max(7, ($Records | ForEach-Object { "$($_.name)".Length } | Measure-Object -Maximum).Maximum))
+            foreach ($record in $Records) {
+                $outcome = Get-BatchOutcome -Record $record
+                Write-Host ("  {0,-$width}  {1}" -f (Get-ShortText "$($record.name)" $width), $outcome.Text) -ForegroundColor $outcome.Color
+            }
+            Write-Host ''
+            Write-Host "Batch file: $BatchFile"
+            if (@($Records | Where-Object { "$($_.decision)" -eq 'approved' -and "$($_.status)" -in 'failed', 'not run', 'pending' }).Count) {
+                Write-Host 'To publish what was approved and is not published yet:'
+                Write-Host "  $(Get-SelfCommand) -Batch '$BatchFile'"
+            }
+        }
+
+        # Several folders: planned, the plans at a glance, reviewed, and the approved ones run
+        function Invoke-PublishBatch {
+            param([string[]]$Folders)
+            $planned = Get-Date
+            $similarCache = @{}
+            Write-Host ''
+            Write-Host "Planning $($Folders.Count) packages. Each is checked and built; nothing is changed in Intune yet." -ForegroundColor Cyan
+            $entries = @(for ($i = 0; $i -lt $Folders.Count; $i++) {
+                Write-Host ('  {0}/{1}  {2}' -f ($i + 1), $Folders.Count, (Split-Path -Leaf $Folders[$i]))
+                New-BatchEntry -Folder $Folders[$i] -SimilarCache $similarCache
+            })
+            Write-Host ''
+            Write-BatchTable -Entries $entries
+            $reviewable = @($entries | Where-Object { $_.Plan })
+            if ($WhatIfPreference) {
+                for ($i = 0; $i -lt $reviewable.Count; $i++) { Write-BatchCard -Entry $reviewable[$i] -Number ($i + 1) -Count $reviewable.Count }
+                Write-Host 'What if: this is the plan. Nothing was published, and nothing was changed in Intune.'
+                return
+            }
+            if (-not $reviewable) {
+                Write-Host ''
+                Write-Host 'None of these packages can be published. Nothing was changed in Intune.' -ForegroundColor Red
+                return
+            }
+            $batchFile = Join-Path $PSScriptRoot ('Output\Batches\Batch {0:yyyy-MM-dd HHmmss}.json' -f $planned)
+            if ($batchNoReview) { foreach ($entry in $reviewable) { $entry.Decision = 'approved' } }
+            else {
+                Write-Host ''
+                Write-Host "$($reviewable.Count) to review, one at a time. Nothing has been changed in Intune." -ForegroundColor Cyan
+                Invoke-BatchReview -Entries $reviewable -SimilarCache $similarCache
+            }
+            $approved = @($reviewable | Where-Object { $_.Decision -eq 'approved' })
+            foreach ($entry in $approved) { $entry.Status = 'pending' }
+            Save-BatchFile -File $batchFile -Document (New-BatchDocument -Entries $entries -Planned $planned)
+            if (-not $batchNoReview) {
+                $notApproved = @($reviewable | Where-Object { $_.Decision -in 'skipped', 'not reviewed' }).Count
+                Write-Host ''
+                Write-Host ('Review finished: {0} approved{1}.' -f $approved.Count, $(if ($notApproved) { ", $notApproved skipped" } else { '' })) -ForegroundColor Cyan
+            }
+            if (-not $approved) {
+                Write-Host "Nothing was approved, so nothing is published. The review is kept in $batchFile."
+                return
+            }
+            if (-not $batchNoReview) {
+                $now = Read-BatchChoice -Message ('Publish the {0} approved package{1} now, one at a time?' -f $approved.Count, $(if ($approved.Count -ne 1) { 's' } else { '' })) `
+                           -Choices '&Yes', '&No, later'
+                if ($now -ne 0) {
+                    Write-Host 'Nothing was published. To publish what was approved - later, or once someone else has read the batch file:'
+                    Write-Host "  $(Get-SelfCommand) -Batch '$batchFile'"
+                    return
                 }
-                'script' {
-                    $scriptPath = $detection.scriptFile
-                    if ($manifestDir -and -not [IO.Path]::IsPathRooted($scriptPath)) {
-                        $scriptPath = Join-Path -Path $manifestDir -ChildPath $scriptPath
-                    }
-                    if (-not (Test-Path -LiteralPath $scriptPath)) { throw "Detection script not found: $scriptPath" }
-                    $detectionRule = @{
-                        '@odata.type'         = '#microsoft.graph.win32LobAppPowerShellScriptDetection'
-                        enforceSignatureCheck = [bool]$detection.enforceSignatureCheck
-                        runAs32Bit            = [bool]$detection.runAs32Bit
-                        scriptContent         = [Convert]::ToBase64String([IO.File]::ReadAllBytes($scriptPath))
-                    }
+            }
+            Invoke-BatchRun -Entries $approved -AllEntries $entries -BatchFile $batchFile -Planned $planned
+            Write-BatchSummary -Records @((New-BatchDocument -Entries $entries -Planned $planned).packages) -BatchFile $batchFile -Started $planned
+        }
+
+        # What a package's plan says now, held against what was approved: the same action, the
+        # same app and the same settings changed - or what differs, in words
+        function Compare-BatchPlan {
+            param($Package, $Plan)
+            $words = @{ Create = 'create a new app'; Update = 'update'; MetadataOnly = 'change the settings only' }
+            $approvedApp = "$($Package.appId)"
+            $nowApp = if ($Plan.Target) { "$($Plan.Target.id)" } else { '' }
+            @(
+                if ("$($Plan.Action)" -ne "$($Package.action)") { "it would $($words["$($Plan.Action)"]) instead of $($words["$($Package.action)"])" }
+                elseif ($nowApp -ne $approvedApp) { "it would go to app $(Get-FirstValue $nowApp 'a new one') instead of $(Get-FirstValue $approvedApp 'a new one')" }
+                if ((@(Format-BatchChange -Plan $Plan) -join "`n") -ne (@($Package.changes) -join "`n")) { 'the settings it changes are not the ones that were approved' }
+            ) -join '; '
+        }
+
+        # -Batch: what a batch file approved and is not published yet, each package first held
+        # against what was approved - its files, and what it would do in Intune - and published
+        # only if that is all the same. With the switches the batch was planned with.
+        function Invoke-SavedBatch {
+            param([string]$BatchFile)
+            if (-not (Test-Path -LiteralPath $BatchFile -PathType Leaf)) { throw "There is no batch file $BatchFile. Nothing was published." }
+            $file = (Resolve-Path -LiteralPath $BatchFile).ProviderPath
+            $saved = $null
+            try { $saved = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable } catch { }
+            if ("$($saved.packwright)" -ne 'batch' -or $saved.packages -isnot [System.Collections.IList]) {
+                throw "$file is not a batch file Packwright wrote. Nothing was published."
+            }
+            $tenant = "$((Get-MgContext).TenantId)"
+            if ("$($saved.tenant)" -and "$($saved.tenant)" -ne $tenant) {
+                throw "The batch was planned in tenant $($saved.tenant), and this sign-in is to tenant $tenant. Nothing was published."
+            }
+            $Update             = [bool]$saved.update
+            $MetadataOnly       = [bool]$saved.metadataOnly
+            $AllowDuplicateName = [bool]$saved.allowDuplicateName
+            $started = Get-Date
+            $todo = @($saved.packages | Where-Object { "$($_.decision)" -eq 'approved' -and "$($_.status)" -ne 'published' })
+            if (-not $todo) {
+                Write-Host "Everything $file approved is published. Nothing to do."
+                return
+            }
+            Write-Host ''
+            Write-Host ('Publishing {0} package{1} approved in {2}, one at a time.' -f $todo.Count, $(if ($todo.Count -ne 1) { 's' } else { '' }), $file) -ForegroundColor Cyan
+            $stopped = ''
+            for ($i = 0; $i -lt $todo.Count; $i++) {
+                $package = $todo[$i]
+                Write-Host ''
+                Write-Host ('[{0}/{1}] {2}' -f ($i + 1), $todo.Count, $package.name) -ForegroundColor Cyan
+                $drift = Get-BatchDrift -Package "$($package.package)" -PackageSha256 "$($package.packageSha256)" `
+                             -Manifest "$($package.manifest)" -ManifestSha256 "$($package.manifestSha256)"
+                $entry = if (-not $stopped -and -not $drift) {
+                    New-BatchEntry -Folder "$($package.folder)" -Path "$($package.package)" -TargetAppId "$($package.chosenAppId)"
                 }
-                default { throw "Unknown detection type '$($detection.type)' in manifest (expected msi/file/registry/script)." }
+                $difference = if (-not $entry) { '' }
+                              elseif (-not $entry.Plan) { "it cannot be published as it was approved: $($entry.Blocked)" }
+                              else { Compare-BatchPlan -Package $package -Plan $entry.Plan }
+                if ($stopped) {
+                    $package.status = 'not run'
+                    $package.message = $stopped
+                    Write-Host "  Not run: $stopped" -ForegroundColor Yellow
+                }
+                elseif ($drift -or $difference) {
+                    $package.status = 'changed'
+                    $package.message = $(if ($drift) { "$drift It was not published; plan and review it again." }
+                                         else { "Since it was approved, $difference. It was not published; plan and review it again." })
+                    Write-Host "  $($package.message)" -ForegroundColor Yellow
+                }
+                elseif ($PSCmdlet.ShouldProcess($entry.Plan.ProcessTarget, $entry.Plan.ProcessAction)) {
+                    $outcome = Invoke-BatchPublish -Plan $entry.Plan
+                    $package.status = $outcome.Status
+                    $package.message = $outcome.Message
+                    if ($outcome.Result) {
+                        $package.result = [ordered]@{ action = $outcome.Result.Action; appId = $outcome.Result.AppId; contentVersion = $outcome.Result.ContentVersion
+                                                      portalUrl = $outcome.Result.PortalUrl; at = (Get-Date).ToString('s') }
+                        $outcome.Result
+                    }
+                    if ($outcome.Stop) { $stopped = "$($package.name) failed on the sign-in or on permissions, which would stop every package the same way." }
+                }
+                if (-not $WhatIfPreference) { Save-BatchFile -File $file -Document $saved }
             }
+            if ($WhatIfPreference) { return }
+            Write-BatchSummary -Records @($saved.packages) -BatchFile $file -Started $started
         }
-        elseif ($msiInfo) {
-            $detectionRule = @{
-                '@odata.type'          = '#microsoft.graph.win32LobAppProductCodeDetection'
-                productCode            = $msiInfo.MsiProductCode
-                productVersionOperator = 'notConfigured'
-                productVersion         = $null
-            }
-        }
-        elseif ($Path) {
-            throw "No detection rule for '$displayName'. Non-MSI packages need a 'detection' block in app.json (type: file/registry/script) — a registry rule on the app's uninstall key (DisplayVersion, operator greaterThanOrEqual) is usually the most robust for .exe installers."
-        }
+    }
 
-        # Intune accepts '1607'-style build numbers or 'Windows10_22H2'/'Windows11_22H2';
-        # anything else (e.g. bare '22H2') is rejected with 400 Unknown MinimumSupportedWindowsRelease
-        $minOsRelease = Get-FirstValue $manifest.minimumWindowsRelease '1607'
-        if ($minOsRelease -notmatch '^(\d{4}|Windows1[01]_\d{2}H\d)$') {
-            Write-Warning "minimumWindowsRelease '$minOsRelease' looks invalid — Intune expects e.g. '1607', 'Windows10_22H2' or 'Windows11_22H2'. The create call will likely fail."
-        }
+    process {
+        # A batch file approved earlier: what it approved, and nothing else
+        if ($Batch) { Invoke-SavedBatch -BatchFile $Batch; return }
 
-        # --- Build the win32LobApp body ---
-        # Without new content (-MetadataOnly) the file name and setup file stay those of the
-        # content the app has, and what could not be told without the package is left out, so
-        # Intune keeps what it has for it.
-        $appBody = [ordered]@{
-            '@odata.type'                  = '#microsoft.graph.win32LobApp'
-            displayName                    = $displayName
-            description                    = (Get-FirstValue $manifest.description $displayName)
-            publisher                      = $publisher
-        }
-        if (-not $MetadataOnly) {
-            $appBody.fileName      = [IO.Path]::GetFileName($Path)
-            $appBody.setupFilePath = $setupFile
-        }
-        if ($installCmd)   { $appBody.installCommandLine   = $installCmd }
-        if ($uninstallCmd) { $appBody.uninstallCommandLine = $uninstallCmd }
-        $appBody.installExperience = @{
-            runAsAccount          = (Get-FirstValue $manifest.runAsAccount 'system')
-            deviceRestartBehavior = (Get-FirstValue $manifest.restartBehavior 'suppress')
-        }
-        # How long Intune lets the install run (its own default is 60 minutes), and whether the
-        # Company Portal offers to uninstall it: each left as Intune has it unless app.json says
-        if ($null -ne $manifest.maxRunTimeInMinutes) { $appBody.installExperience.maxRunTimeInMinutes = [int]"$($manifest.maxRunTimeInMinutes)" }
-        if ($manifest.allowAvailableUninstall -is [bool]) { $appBody.allowAvailableUninstall = $manifest.allowAvailableUninstall }
-        $appBody.allowedArchitectures           = ConvertTo-AllowedArchitecture (Get-FirstValue $manifest.architecture 'x64')
-        $appBody.minimumSupportedWindowsRelease = $minOsRelease
-        if ($detectionRule) { $appBody.detectionRules = @($detectionRule) }
-        # Intune's own five, and whatever app.json adds or changes (Get-PackageReturnCode) — the
-        # codes Test-IntuneWinApp judges a test install by as well
-        $appBody.returnCodes = @(Get-PackageReturnCode -Manifest $manifest)
-        if ($version) { $appBody.displayVersion = "$version" }
-        Add-CommonAppProperty -Body $appBody -Manifest $manifest -ManifestDir $manifestDir
-
-        # --- Requirement rules ---
-        # A device that does not meet them reports the app as not applicable instead of trying
-        # to install it. A WinGet package uses one to wait for winget to be ready.
-        $requirementRules = @(foreach ($requirement in @($manifest.requirements)) {
-            if (-not $requirement) { continue }
-            if ("$($requirement.type)" -ne 'script') {
-                throw "Unknown requirement type '$($requirement.type)' in manifest (expected script)."
-            }
-            $scriptPath = "$($requirement.scriptFile)"
-            if ($manifestDir -and -not [IO.Path]::IsPathRooted($scriptPath)) {
-                $scriptPath = Join-Path -Path $manifestDir -ChildPath $scriptPath
-            }
-            if (-not (Test-Path -LiteralPath $scriptPath)) { throw "Requirement script not found: $scriptPath" }
-            [ordered]@{
-                '@odata.type'         = '#microsoft.graph.win32LobAppPowerShellScriptRequirement'
-                displayName           = (Get-FirstValue $requirement.displayName ([IO.Path]::GetFileName($scriptPath)))
-                enforceSignatureCheck = [bool]$requirement.enforceSignatureCheck
-                runAs32Bit            = [bool]$requirement.runAs32Bit
-                runAsAccount          = (Get-FirstValue $requirement.runAsAccount 'system')
-                scriptContent         = [Convert]::ToBase64String([IO.File]::ReadAllBytes($scriptPath))
-                detectionType         = (Get-FirstValue $requirement.detectionType 'boolean')
-                operator              = (Get-FirstValue $requirement.operator 'equal')
-                detectionValue        = (Get-FirstValue $requirement.detectionValue 'true')
-            }
-        })
-        if ($requirementRules) { $appBody.requirementRules = $requirementRules }
-
-        # --- What can be shown to be wrong ---------------------------------------------
-        # The checks the studio's checklist makes (Get-PackageCheck), so a package published from
-        # here stops where one published from the studio stops — a command running a file the
-        # package does not hold, a detection rule that cannot match — and is warned about what
-        # a folder copied from the previous release carries over. What the folder holds is only
-        # judged when it is known for certain: -SourceFolder, which the build's output carries.
-        $checks = @{ Version = "$version"; SetupFile = "$setupFile"; PackageProductCode = "$packageCode"; DetectionBase = "$manifestDir" }
-        if ($SourceFolder) { $checks.Folder = $SourceFolder }
-        if ($installCmd)   { $checks.InstallCommand = $installCmd }
-        if ($uninstallCmd) { $checks.UninstallCommand = $uninstallCmd }
-        if ($detectionRule) {
-            # The rule as it goes out: an MSI rule with the product code it was given
-            $checks.Detection = if ("$($detection.type)" -eq 'msi' -or -not $detection) { @{ type = 'msi'; productCode = $detectionRule.productCode } } else { $detection }
-        }
-        $setupVersion = if ($msiInfo) { $msiInfo.MsiProductVersion }
-                        elseif ($SourceFolder -and (Get-SetupKind $setupFile) -eq 'exe') { (Get-SetupFileInfo -Path (Join-Path $SourceFolder $setupFile)).Version }
-        if ($setupVersion) { $checks.SetupVersion = "$setupVersion" }
-        $issues = @(Get-PackageCheck @checks)
-        foreach ($issue in @($issues | Where-Object { $_.Severity -eq 'Warn' })) { Write-Warning $issue.Message }
-        $blocking = @($issues | Where-Object { $_.Severity -eq 'Block' })
-        if ($blocking) {
-            throw ('Not published: ' + (($blocking | ForEach-Object { $_.Message.TrimEnd('.') + '.' }) -join ' ') + ' Nothing was created or changed.')
-        }
-
-        $tenant = (Get-MgContext).TenantId
-
-        # --- Create or update? -----------------------------------------------------
-        # app.json is the desired state. -Update makes running the same spec again
-        # idempotent: create the app when it is missing, otherwise add a new content
-        # version to the existing app and re-assert its metadata. Without -Update an
-        # existing app is left alone and publishing stops, so nobody creates a
-        # duplicate by re-running a publish.
-        $record = Get-PublishedRecord -Manifest $manifest -Tenant $tenant
-        $targetApp = Find-PublishTarget -DisplayName $displayName -ODataType 'win32LobApp' -TypeLabel 'a Win32 app' -Record $record
-        $isUpdate = [bool]$targetApp
-        if ($MetadataOnly -and -not $isUpdate) {
-            throw ("Intune has no Win32 app named '$displayName' to change. -MetadataOnly changes the settings of an app that is there; " +
-                   'publish it with its content first, or pass -AppId to name the app. Nothing was created.')
-        }
-        $dependencies = @(Resolve-AppDependency -Manifest $manifest)
-
-        # On an update, the settings it changes, said before anything is changed
-        $current = $null
-        if ($isUpdate) {
-            $current = Get-IntuneAppState -Id $targetApp.id
-            if ($current) { Write-AppChange -Changes @(Compare-AppState -Sent $appBody -Held $current) -ContentToo:(-not $MetadataOnly) }
-        }
-
-        $processAction = if ($MetadataOnly) {
-            "Change the settings of Win32 app $($targetApp.id) in tenant $tenant (v$($targetApp.displayVersion) -> v$version; nothing is uploaded)"
-        } elseif ($isUpdate) {
-            "Update Win32 app $($targetApp.id) in tenant $tenant (v$($targetApp.displayVersion) -> v$version, new content version)"
-        } else {
-            "Create Win32 app in Intune tenant $tenant"
-        }
-        $processTarget = if ($Path) { "$displayName ($([IO.Path]::GetFileName($Path)))" } else { $displayName }
-        if (-not $PSCmdlet.ShouldProcess($processTarget, $processAction)) {
+        # Several package folders - or a wildcard or a name that finds several - are a batch:
+        # planned together, reviewed one at a time, published one at a time
+        $folders = @(Resolve-PackageFolder -Value $SourceFolder)
+        if ($folders.Count -gt 1) {
+            Assert-BatchArgument
+            Invoke-PublishBatch -Folders $folders
             return
         }
 
-        # Not $appId: PowerShell names are case-blind, so that would be the -AppId parameter, and
-        # the next package down the pipeline would update this one's app instead of its own
-        $publishedAppId = $null
-        $cvId = $null
-        if ($MetadataOnly) {
-            # --- Settings only: the app keeps the content it has ------------------------
-            $publishedAppId = $targetApp.id
-            $cvId = Get-FirstValue $current.committedContentVersion $targetApp.committedContentVersion
-            Write-Host "Changing the settings of Win32 app '$displayName' ($publishedAppId) — nothing is uploaded..."
-            try {
-                Invoke-MgGraphRequest -Method PATCH -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId" `
-                    -Body ($appBody | ConvertTo-Json -Depth 20) -ContentType 'application/json' -ErrorAction Stop | Out-Null
-            }
-            catch { if (Test-GraphForbidden $_) { throw (Get-GraphForbiddenMessage -Action "change '$displayName'") }; throw }
+        # One package: planned, the settings an update changes said, and run
+        $plan = Get-PublishPlan -Path $Path -SourceFolder $(if ($folders) { $folders[0] }) -ManifestPath $ManifestPath
+        if ($plan.IsUpdate -and $plan.Current) {
+            Write-AppChange -Changes $plan.Changes -ContentToo:($plan.Kind -eq 'Win32' -and -not $plan.MetadataOnly)
         }
-        else {
-            # --- 1. Create the app, or take over the existing one ----------------------
-            if ($isUpdate) {
-                $publishedAppId = $targetApp.id
-                Write-Host "Updating Win32 app '$displayName' ($publishedAppId) — uploading a new content version..."
-            }
-            else {
-                Write-Host "Creating Win32 app '$displayName' in Intune..."
-                $app = $null; $createError = $null
-                try {
-                    $app = Invoke-MgGraphRequest -Method POST -Uri "$graphBase/deviceAppManagement/mobileApps" `
-                               -Body ($appBody | ConvertTo-Json -Depth 20) -ContentType 'application/json' -ErrorAction Stop -ErrorVariable createError
-                }
-                catch { if (Test-GraphForbidden $_) { throw (Get-GraphForbiddenMessage -Action "create '$displayName'") }; throw }
-                $publishedAppId = $app.id
-                # No id means the POST reported an error instead of creating anything; going on
-                # would upload content to a nonexistent app and blame the user for the leftovers.
-                if ([string]::IsNullOrWhiteSpace($publishedAppId)) {
-                    if (Test-GraphForbidden $createError) { throw (Get-GraphForbiddenMessage -Action "create '$displayName'") }
-                    throw "Intune returned no app id for '$displayName' — the app was not created."
-                }
-                Write-Host "  App created: $publishedAppId"
-            }
-
-            $tempPayload = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath ("IntunePackage_{0}.bin" -f [guid]::NewGuid())
-            try {
-                # --- 2. Content version + file entry ---
-                $cv = Invoke-MgGraphRequest -Method POST -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId/microsoft.graph.win32LobApp/contentVersions" `
-                          -Body '{}' -ContentType 'application/json'
-                $cvId = $cv.id
-
-                $payload  = Export-IntuneWinPayload -FilePath $Path -Destination $tempPayload
-                $fileBody = @{
-                    '@odata.type' = '#microsoft.graph.mobileAppContentFile'
-                    name          = [IO.Path]::GetFileName($Path)
-                    size          = [int64]$meta.UnencryptedContentSize
-                    sizeEncrypted = [int64]$payload.Length
-                    manifest      = $null
-                    isDependency  = $false
-                }
-                $contentFile = Invoke-MgGraphRequest -Method POST -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId/microsoft.graph.win32LobApp/contentVersions/$cvId/files" `
-                                   -Body ($fileBody | ConvertTo-Json) -ContentType 'application/json'
-                $fileUri = "$graphBase/deviceAppManagement/mobileApps/$publishedAppId/microsoft.graph.win32LobApp/contentVersions/$cvId/files/$($contentFile.id)"
-
-                # --- 3. Upload payload to Azure Storage ---
-                $contentFile = Wait-IntuneFileState -Uri $fileUri -State 'azureStorageUriRequestSuccess'
-                Write-Host ("  Uploading content ({0:N1} MB)..." -f ($payload.Length / 1MB))
-                Send-IntuneAzureBlob -FilePath $tempPayload -SasUri $contentFile.azureStorageUri -FileUri $fileUri
-
-                # --- 4. Commit with encryption info from the package ---
-                $enc = $meta.EncryptionInfo
-                $commitBody = @{
-                    fileEncryptionInfo = @{
-                        encryptionKey        = $enc.EncryptionKey
-                        macKey               = $enc.MacKey
-                        initializationVector = $enc.InitializationVector
-                        mac                  = $enc.Mac
-                        profileIdentifier    = $enc.ProfileIdentifier
-                        fileDigest           = $enc.FileDigest
-                        fileDigestAlgorithm  = $enc.FileDigestAlgorithm
-                    }
-                }
-                Invoke-MgGraphRequest -Method POST -Uri "$fileUri/commit" -Body ($commitBody | ConvertTo-Json -Depth 5) -ContentType 'application/json' | Out-Null
-                Wait-IntuneFileState -Uri $fileUri -State 'commitFileSuccess' | Out-Null
-
-                # --- 5. Point the app at the new content ----------------------------
-                # On an update the whole desired state rides along, so app.json stays the
-                # source of truth for metadata too. largeIcon is only part of the body when
-                # the manifest names an icon, so an existing icon is never wiped by accident,
-                # and assignments are not touched at all.
-                $patchBody = [ordered]@{}
-                if ($isUpdate) { foreach ($key in $appBody.Keys) { $patchBody[$key] = $appBody[$key] } }
-                else           { $patchBody['@odata.type'] = '#microsoft.graph.win32LobApp' }
-                $patchBody.committedContentVersion = "$cvId"
-                Invoke-MgGraphRequest -Method PATCH -Uri "$graphBase/deviceAppManagement/mobileApps/$publishedAppId" `
-                    -Body ($patchBody | ConvertTo-Json -Depth 20) -ContentType 'application/json' | Out-Null
-            }
-            catch {
-                if ($isUpdate) {
-                    # The app is only switched over in the final PATCH, so a failure here leaves
-                    # it serving the previous content version — retrying is safe.
-                    Write-Warning "App '$displayName' ($publishedAppId) still runs its previous content version; nothing was changed over. Safe to retry."
-                }
-                elseif ($publishedAppId) {
-                    # Only send anyone hunting through the portal when there is really something there.
-                    Write-Warning "App '$displayName' ($publishedAppId) was created but content upload did not complete — delete it in the portal before retrying."
-                }
-                if (Test-GraphForbidden $_) { throw (Get-GraphForbiddenMessage -Action "change '$displayName'") }
-                throw
-            }
-            finally {
-                if (Test-Path -LiteralPath $tempPayload) { Remove-Item -LiteralPath $tempPayload -Force -ErrorAction SilentlyContinue }
-            }
-        }
-
-        # Last, once the app is complete: a dependency that cannot be set leaves a working
-        # app that installs once its dependency is there, not a half-made one
-        if ($dependencies) {
-            try {
-                Set-AppDependency -TargetAppId $publishedAppId -Dependencies $dependencies
-                Write-Host ("  Depends on: " + (($dependencies | ForEach-Object { $_.Name }) -join ', '))
-            }
-            catch {
-                Write-Warning ("'$displayName' is published, but its dependency on $(($dependencies | ForEach-Object { $_.Name }) -join ', ') " +
-                               "could not be set: $($_.Exception.Message) Set it in the portal, or publish again with -Update.")
-            }
-        }
-
-        Write-Host $(if ($MetadataOnly) {
-            "  Done. '$displayName' has the settings from app.json and still runs content version $cvId; assignments were left as they were."
-        } elseif ($isUpdate) {
-            "  Done. '$displayName' now runs content version $cvId; assignments were left as they were."
-        } else {
-            "  Done. '$displayName' is published (no assignments yet)."
-        }) -ForegroundColor Green
-
-        # The app read back, against everything this run sent
-        $sent = [ordered]@{}
-        foreach ($key in $appBody.Keys) { $sent[$key] = $appBody[$key] }
-        if (-not $MetadataOnly) { $sent.committedContentVersion = "$cvId" }
-        $check = Confirm-AppState -Id $publishedAppId -Sent $sent
-        Save-PublishedRecord -ManifestFile $manifestFile -Tenant $tenant -Id $publishedAppId -DisplayName $displayName -Current $record
-
-        [pscustomobject]@{
-            Action         = if ($MetadataOnly) { 'MetadataUpdated' } elseif ($isUpdate) { 'Updated' } else { 'Created' }
-            AppId          = $publishedAppId
-            DisplayName    = $displayName
-            Version        = $version
-            ContentVersion = "$cvId"
-            TenantId       = $tenant
-            PortalUrl      = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/$publishedAppId"
-            Verified       = $check.Verified
-            Differences    = $check.Differences
-        }
+        if (-not $PSCmdlet.ShouldProcess($plan.ProcessTarget, $plan.ProcessAction)) { return }
+        Invoke-PublishPlan -Plan $plan
     }
 }
 
-# Run directly when invoked with -Path (or -ManifestPath or -SourceFolder alone, for an Intune
-# Store app or -MetadataOnly); dot-source the file to only load the function.
-if ($PSBoundParameters.ContainsKey('Path') -or $PSBoundParameters.ContainsKey('ManifestPath') -or $PSBoundParameters.ContainsKey('SourceFolder')) {
+# Run directly when invoked with -Path, -ManifestPath, -SourceFolder (one package folder or
+# several) or -Batch; dot-source the file to only load the function.
+if ($PSBoundParameters.ContainsKey('Path') -or $PSBoundParameters.ContainsKey('ManifestPath') -or
+    $PSBoundParameters.ContainsKey('SourceFolder') -or $PSBoundParameters.ContainsKey('Batch')) {
     Publish-IntuneWinApp @PSBoundParameters
 }

@@ -5,22 +5,26 @@ Packwright is five components, versioned separately:
 | Component | File |
 |---|---|
 | **Studio** | `Packwright.ps1` (the GUI) and `Packwright.WinGet.ps1` |
-| **Build** | `Build-IntuneWinApp.ps1`, and `Packwright.Package.ps1`, which all of them read |
+| **Build** | `Build-IntuneWinApp.ps1`, `New-InstallerPackage.ps1`, and `Packwright.Package.ps1`, which all of them read |
 | **Publish** | `Publish-IntuneWinApp.ps1` |
 | **WinGet** | `New-WinGetPackage.ps1`, and the device scripts it writes (*runner*) |
 | **Test** | `Test-IntuneWinApp.ps1` |
 
 Newest first. A heading names every component the release changed; under a heading that names several, each bullet starts with its component. Why a change was made, and how it was tested, is in its commit message.
 
-## Studio 2.17 · Build 2.8 — 2026-11-17
+## Studio 2.17 · Build 2.8 · Test 1.7 — 2026-12-14
 
 ### Added
-- Studio: *More switches and options for the install command*, in the wizard and under Advanced, lists what the installer can be given; ticking a row writes it into the command.
-- Studio: for an MSI the list is read from the file: what its setup wizard asks, the properties it has defaults for, its features and install folder, and a transform beside it.
-- Studio: for Inno Setup, NSIS, WiX Burn and InstallShield the list holds the switches every installer of that type takes, such as a log file and the install folder.
+- Build: `New-InstallerPackage.ps1` makes a package folder from a vendor's `.msi` or `.exe` on the command line, as the wizard does: the silent install command, the name, publisher and version, the icon, and an MSI's detection rule. It says what the package still lacks and which commands come next. An installer on a share is read from a copy on this computer.
+- Test: `-WriteDetection` writes the detection rule into `app.json` from the Apps and features entry the install added, with a silent uninstall command from the same entry when `app.json` has none. This is the studio's offer after a test, from the command line.
+- [AGENTS.md](AGENTS.md): the short path from *"package this app"* to a published one, for an AI agent working in this folder.
 
 ### Changed
-- Build: a build is unchanged; `Packwright.Package.ps1` gains the reading the studio's list uses.
+- Studio: the folder the wizard suggests no longer repeats a version the app's name already has, so `7-Zip 26.06 (x64 edition)` is no longer `7-Zip 26.06 (x64 edition) 26.06.00.0`.
+
+### Fixed
+- Studio: *Find the app on this computer* reads Apps and features each time it opens, so an app installed since the list was first shown is in it.
+- Test: a test whose scheduled task cannot be created no longer leaves its copy of the package in `%ProgramData%\Packwright\Test`, where only an administrator can remove it. When the task scheduler cannot be reached through CIM, the message now says to run the test from PowerShell started as administrator.
 
 ## Studio 2.16 · WinGet 1.5 — 2026-11-11
 

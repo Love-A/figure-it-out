@@ -4,13 +4,16 @@ Package a Windows application and publish it to Microsoft Intune — from a wind
 
 Point it at the installer you got from a vendor and it works out the silent switches, writes the detection rule from the app's own uninstall entry, builds the `.intunewin` and creates the Win32 app in Intune. Or pick an app from the **Microsoft Store** or the **WinGet repository** and let each device install it with WinGet. Everything it decides is visible and editable first, and it all lands in a plain `app.json` you can commit, review and replay.
 
-Five PowerShell scripts — the GUI in two files — and no dependencies beyond `Microsoft.Graph.Authentication`:
+Six PowerShell scripts — the GUI in two files — and no dependencies beyond `Microsoft.Graph.Authentication`:
 
 1. **`Packwright.ps1`** — the GUI: a guided wizard for occasional packagers and a full editor for everyone else. Start it with `.\Packwright.ps1` (optionally `-SourceFolder <path>`, `-Installer <file>`, or `-Wizard`). Its WinGet part — the WinGet dialog, the WinGet card in the editor and the runtime package — is **`Packwright.WinGet.ps1`**, which it reads, with `New-WinGetPackage.ps1`, the first time a session needs WinGet. Keep the two files together; it is not run on its own.
 2. **`Build-IntuneWinApp.ps1`** — packages a source folder into `.intunewin` using Microsoft's **IntuneWinAppUtil.exe** (downloaded automatically when missing), with logging, backups and safe overwrite handling.
 3. **`Publish-IntuneWinApp.ps1`** — creates or updates the Win32 app in Intune via Microsoft Graph: metadata, detection and requirement rules, dependencies, chunked content upload, commit. Idempotent with `-Update`, so the same spec can be applied from a scheduled task or a pipeline. Several package folders at once are planned together and reviewed one at a time before any is published. Also publishes Intune's own Microsoft Store app type.
 4. **`New-WinGetPackage.ps1`** — writes a package folder that installs an app with WinGet, from the Microsoft Store or the community repository, with the detection rule taken from the app's manifest; and the *WinGet runtime* package every device needs once. See [Apps from WinGet](#apps-from-winget--the-microsoft-store-or-the-community-repository).
 5. **`Test-IntuneWinApp.ps1`** — installs or uninstalls any package on this computer the way Intune would (as SYSTEM, from a copy, started from a 32-bit process) and checks the requirement and detection rules. See [Test on this computer](#test-on-this-computer).
+6. **`New-InstallerPackage.ps1`** — the wizard on the command line: a package folder from a vendor's `.msi` or `.exe`, with the silent switches, the app's name, publisher and version, its icon and — for an MSI — the detection rule filled in. See [On the command line](#on-the-command-line).
+
+For an AI agent working in this folder, [AGENTS.md](AGENTS.md) is the short path from *"package this app"* to a published one.
 
 All of them read **`Packwright.Package.ps1`**: what Packwright knows about a package folder — which file it installs from, the commands `app.json` may leave out, and what can be shown to be wrong before publishing. It is not run on its own; keep it with the others.
 
@@ -57,12 +60,32 @@ Made so that a stand-in with little packaging experience can publish a simple ap
 ![Step 1 of the wizard: the 7-Zip MSI is recognised, with its product name and version, and its silent install switches are filled in](docs/images/wizard.png)
 
 1. **Installation file** — point at the `.exe`/`.msi` you got from the vendor. The tool identifies the installer engine and prefills the silent commands: MSI (`/qn`), Inno Setup (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`), NSIS (`/S`), InstallShield (`/s /v"/qn"`), WiX Burn (`/quiet`). Name/publisher/version are read from the MSI properties or the exe's version info. You also pick where package folders are created (prefilled from **Settings**, see below). If you go back and pick a different file, everything the tool derived from the old one — commands, hint, MSI product code, extracted logo, suggested folder name — follows the new file; anything you typed yourself is left alone, with a note saying so.
-2. **App information** — how the app will appear in Intune/Company Portal, plus the install/uninstall commands. Everything prefilled where possible, everything editable. **More switches and options for the install command** lists what else the installer can be given, to tick into the command: for an MSI what its own setup wizard asks (a server name, a connection method, a desktop shortcut), the properties it has defaults for, its features, install folder and a log file, all read from the file; for Inno Setup, NSIS, WiX Burn and InstallShield the switches every installer of that type takes. The same list is under **Advanced** in the studio. That an MSI has a property does not show it acts on it silently, so test the install.
+2. **App information** — how the app will appear in Intune/Company Portal, plus the install/uninstall commands. Everything prefilled where possible, everything editable.
 3. **Detection** — for MSI the product code is used automatically. For exe installers, click **"Choose installed program..."**: a searchable list of this computer's Apps & features entries; picking the app generates the uninstall-key registry rule (`DisplayVersion` ≥ version, WOW6432Node handled) and harvests a silent uninstall command from `QuietUninstallString` when available. If the app isn't installed yet, run the installer once on your machine first — that's the whole trick. Detection can also be deferred, but publishing stays blocked until it's set.
 4. **Logo** — optional Company Portal icon.
 5. **Summary** — creates the package folder (installer copied in, `app.json` written) and either opens it in the studio for review or builds and publishes to Intune in the same run.
 
 The same installed-programs picker is available in the editor as **"Find the app on this computer..."**. The wizard's output is a plain package folder with `app.json`, so it works identically with the scripts.
+
+### On the command line
+
+**`New-InstallerPackage.ps1`** makes the same package folder from the same functions, without the window — for a script, or an AI agent working in this folder:
+
+```powershell
+.\New-InstallerPackage.ps1 -Installer "$HOME\Downloads\7z2606-x64.msi"
+```
+
+It identifies the installer and fills in its silent install command, reads the name, publisher and version out of it, takes its icon as `icon.png` (an `.exe`'s own icon, the product icon an MSI shows in Apps and features — read, never run), creates `<PackageRoot>\<Name> <Version>` (the studio's package folder unless `-PackageRoot` says otherwise; the version is left off when the name already has it, as `7-Zip 26.06 (x64 edition)` does), copies the installer in and writes `app.json`. An installer on a share is read from a copy on this computer, since Windows Installer may refuse to open an MSI there; the original is left where it is. It then prints what the package still lacks, with the checks Publish makes, and the commands that come next. `-Name`, `-Publisher`, `-Version`, `-Description`, `-InstallCommand`, `-UninstallCommand` and `-FolderName` override what it reads; `-Force` writes into a folder that already holds files.
+
+An MSI package is ready to publish as it comes out. An `.exe` has no product code, so its detection rule is the step left — the command line's *Choose installed program*:
+
+```powershell
+.\Test-IntuneWinApp.ps1 -SourceFolder "$HOME\IntunePackages\Notepad++ 8.9.9.1" -Elevate -WriteDetection
+```
+
+installs it here the way Intune would and writes the rule into `app.json` from the entry the install added to Apps and features — its uninstall key, and `DisplayVersion` at least the version installed — with a silent uninstall command from the entry's `QuietUninstallString` (or its msiexec product code) when `app.json` has none. See [Test on this computer](#test-on-this-computer).
+
+Check the name, publisher and version it read before publishing. An installer says what its vendor wrote, and that is not always what belongs in the Company Portal: Notepad++'s installer gives its version as `8.991` for 8.9.9.1, and an e-mail address as the publisher.
 
 ![Find the app on this computer: the Apps & features list filtered to 7-Zip, ready to write the detection rule from its uninstall entry](docs/images/find-the-app.png)
 
@@ -206,6 +229,12 @@ It reports the exit code and what it means, the detection result, the Apps and f
 .\Test-IntuneWinApp.ps1 -SourceFolder "C:\IntunePackages\7-Zip 26.04" -Action Uninstall
 ```
 
+**`-WriteDetection`** writes the detection rule into `app.json` from what the install added — what the studio offers after a test whose rule did not find the app. It writes only when the install succeeded, the rule did not find the app, and exactly one entry was added to Apps and features; otherwise it says why not, and lists the entries when there were several to choose between. An uninstall command `app.json` lacks is taken from the same entry when it has a silent one. An `app.json` that cannot be read is left as it is.
+
+```powershell
+.\Test-IntuneWinApp.ps1 -SourceFolder "C:\IntunePackages\Notepad++ 8.9.9.1" -Elevate -WriteDetection
+```
+
 From a `pwsh` that is not elevated, add **`-Elevate`**: Windows asks for administrator rights — an administrator's sign-in, where your own account is not one — the test runs in a window of its own, and its result is shown where you started it. Saying no is not an error: nothing is run, and the result says *Not tested*. The test is never a step that building or publishing waits for.
 
 ```powershell
@@ -258,6 +287,9 @@ Paths are resolved with `.ProviderPath`, never `PathInfo.Path`: for a UNC path t
 ## Quick start
 
 ```powershell
+# A package folder from a vendor installer: silent switches, name, version, icon, and an MSI's detection rule
+.\New-InstallerPackage.ps1 -Installer "$HOME\Downloads\7z2606-x64.msi"
+
 # One-off build (setup file is auto-detected for PSADT, MSI and single-install-script packages)
 .\Build-IntuneWinApp.ps1 -SourceFolder "C:\psadt\7-zip"
 
@@ -576,4 +608,4 @@ MIT — see [LICENSE](LICENSE). `IntuneWinAppUtil.exe` is Microsoft's [Win32 Con
 
 ## Version history
 
-Five components, versioned separately: **Studio** (`Packwright.ps1` and `Packwright.WinGet.ps1`), **Build** (`Build-IntuneWinApp.ps1` and `Packwright.Package.ps1`, which all of them read), **Publish** (`Publish-IntuneWinApp.ps1`), **WinGet** (`New-WinGetPackage.ps1` and the *WinGet runner* scripts it writes) and **Test** (`Test-IntuneWinApp.ps1`). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
+Five components, versioned separately: **Studio** (`Packwright.ps1` and `Packwright.WinGet.ps1`), **Build** (`Build-IntuneWinApp.ps1`, `New-InstallerPackage.ps1`, and `Packwright.Package.ps1`, which all of them read), **Publish** (`Publish-IntuneWinApp.ps1`), **WinGet** (`New-WinGetPackage.ps1` and the *WinGet runner* scripts it writes) and **Test** (`Test-IntuneWinApp.ps1`). What each version changed is in [CHANGELOG.md](CHANGELOG.md).

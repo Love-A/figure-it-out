@@ -1,0 +1,8 @@
+# Local credentials for app-only Graph auth (copy .secret.template -> .secret)
+*.secret
+
+# Build artifacts: logs, .intunewin packages and backups
+Output/
+
+# Microsoft's content prep tool — Build-IntuneWinApp downloads it automatically when missing
+IntuneWinAppUtil.exe

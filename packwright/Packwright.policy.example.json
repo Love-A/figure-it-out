@@ -1,0 +1,21 @@
+{
+  "_comment": "Copy this file to Packwright.policy.json next to Packwright.ps1 for it to apply, and keep it with the scripts (in your copy of the repository, or on the share Packwright is started from). Packwright then offers, builds and publishes nothing from a source it does not allow - the studio, New-WinGetPackage.ps1 and Publish-IntuneWinApp.ps1 all check it. It is a guardrail for the people packaging, not a lock on the devices: that is App Installer's own policy, see 'Allowing only the Microsoft Store' in the README. A policy file that cannot be read allows nothing.",
+  "winget": {
+    "allowedSources": [ "msstore" ],
+    "_allowedSources": "msstore = the Microsoft Store (curated by Microsoft). winget = the WinGet community repository. Without a policy file both are allowed.",
+
+    "defaultSource": "msstore",
+
+    "_storeMarket": "Optional, for example \"storeMarket\": \"DE\". The Store sells per country, and an app it does not offer in the devices' market cannot be installed there. Two letters. Left out, it is the country or region set in Windows on the computer packaging - set it when your devices are somewhere else.",
+    "_storeLocale": "Optional, for example \"storeLocale\": \"de-DE\". The language Store descriptions are asked for in, where the Store has one. Left out, it is the regional format of the computer packaging.",
+
+    "storeDelivery": "win32",
+    "_storeDelivery": "How a Store app is delivered unless the person packaging picks otherwise. win32: a Win32 app whose scripts run WinGet (logs, retries, testable). store: Intune's own Microsoft Store app type - choose it where the Microsoft Store app is blocked on the devices, because WinGet's command line refuses Store installs there.",
+
+    "runtimeLink": "requirement",
+    "_runtimeLink": "requirement: each WinGet app has a requirement rule and waits until WinGet is ready; assign the WinGet runtime app to all devices. dependency: each WinGet app depends on the runtime app, which Intune installs first - but Intune counts every app sharing a dependency into one graph of at most 100, so this stops at about 99 WinGet apps.",
+
+    "runtimeAppName": "WinGet runtime",
+    "_runtimeAppName": "The display name of the WinGet runtime app in Intune; with runtimeLink dependency, the app every WinGet app depends on."
+  }
+}

@@ -20,7 +20,8 @@
         same account the app runs as — an app already detected is not installed again, just as
         Intune would not
       - lists the Apps and features entries the install added, which is what a detection rule is
-        best written from
+        best written from - and with -WriteDetection writes the rule from it into app.json, as
+        the studio offers to
 
     Changes this computer: the app is really installed. Run it again with -Action Uninstall to
     remove it. Needs to run elevated — or, with -Elevate, asks Windows for that itself.
@@ -50,8 +51,22 @@
     own and show its result here. Saying no is not an error: nothing is run, and the result
     says 'Not tested'. Building and publishing never need the test.
 
+.PARAMETER WriteDetection
+    After an install that succeeded and that the detection rule did not find - an .exe package
+    with no rule yet, typically - write the rule into app.json from the one entry the install
+    added to Apps and features: its uninstall key, and DisplayVersion at least the version it
+    has. An uninstall command app.json lacks is taken from the entry's QuietUninstallString, or
+    its msiexec product code. Nothing is written when the install added several entries (they
+    are listed, and the choice is yours) or none, or when the rule already found the app.
+
 .EXAMPLE
     .\Test-IntuneWinApp.ps1 -SourceFolder "C:\IntunePackages\7-Zip 26.04"
+
+.EXAMPLE
+    .\Test-IntuneWinApp.ps1 -SourceFolder "C:\IntunePackages\Notepad++ 8.8.9" -Elevate -WriteDetection
+
+    An .exe package made by New-InstallerPackage.ps1, which has no detection rule yet: installed
+    here, and the rule written from the Apps and features entry the install added.
 
 .EXAMPLE
     .\Test-IntuneWinApp.ps1 -SourceFolder "C:\IntunePackages\7-Zip 26.04" -Elevate
@@ -61,7 +76,11 @@
 .NOTES
     Author    : Love A
     Requires  : PowerShell 7, administrator rights (or -Elevate), Packwright.Package.ps1 next to it.
-.VERSION
+
+    Version history
+    2026-12-14 - 1.7 - -WriteDetection writes the detection rule from the entry the install added
+    2026-11-10 - 1.6 - A detection or requirement script kept outside the package folder is found
+    2026-11-09 - 1.5 - Get-Help shows this help, not only the syntax
     2026-11-03 - 1.4 - Judged by the package's own return codes, and given its run time
     2026-11-03 - 1.3 - What app.json leaves out filled in by the same functions as Publish and the studio
     2026-11-02 - 1.2 - -Elevate asks Windows for administrator rights
@@ -86,7 +105,9 @@ param(
 
     [switch]$Pause,
 
-    [switch]$Elevate
+    [switch]$Elevate,
+
+    [switch]$WriteDetection
 )
 
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -139,6 +160,15 @@ function Invoke-Script {
     [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.Result.Trim(); Error = $stderr.Result.Trim() }
 }
 
+function Get-RuleScript {
+    # The script of a detection or requirement rule: where the plan says the test left it - in
+    # the copy of the package, or beside it when app.json keeps the script outside the package
+    # folder - and else in the package, by the name app.json gives
+    param($Rule)
+    if ("$($Rule.scriptPath)") { return "$($Rule.scriptPath)" }
+    Join-Path $package "$($Rule.scriptFile)"
+}
+
 function Get-RegistryKey {
     param([string]$KeyPath, [bool]$Wow)
     $parts = $KeyPath -split '\\', 2
@@ -185,7 +215,7 @@ function Test-Detection {
     try {
         switch ("$($rule.type)") {
             'script' {
-                $ran = Invoke-Script -Path (Join-Path $package $rule.scriptFile) -Wow ([bool]$rule.runAs32Bit)
+                $ran = Invoke-Script -Path (Get-RuleScript $rule) -Wow ([bool]$rule.runAs32Bit)
                 $detected = $ran.ExitCode -eq 0 -and [bool]$ran.Output -and -not $ran.Error
                 $detail = 'Detection script: exit {0}, wrote "{1}"{2}' -f $ran.ExitCode, $ran.Output, $(if ($ran.Error) { ", ERROR STREAM: $($ran.Error)" } else { '' })
                 return [pscustomobject]@{ Detected = $detected; Detail = $detail }
@@ -241,7 +271,7 @@ function Test-Detection {
 try {
     foreach ($requirement in @($plan.Requirements)) {
         if (-not $requirement) { continue }
-        $ran = Invoke-Script -Path (Join-Path $package $requirement.scriptFile) -Wow ([bool]$requirement.runAs32Bit)
+        $ran = Invoke-Script -Path (Get-RuleScript $requirement) -Wow ([bool]$requirement.runAs32Bit)
         # With the defaults Publish-IntuneWinApp gives what the rule leaves out
         $kind = if ("$($requirement.detectionType)".Trim()) { "$($requirement.detectionType)".Trim() } else { 'boolean' }
         $operator = if ("$($requirement.operator)".Trim()) { "$($requirement.operator)".Trim() } else { 'equal' }
@@ -305,6 +335,7 @@ function Get-ArpSnapshot {
                 KeyPath = "$($root.Hive)\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($key.PSChildName)"
                 Is32Bit = $root.Is32; DisplayName = "$($values.DisplayName)".Trim(); DisplayVersion = "$($values.DisplayVersion)".Trim()
                 Publisher = "$($values.Publisher)".Trim(); QuietUninstall = "$($values.QuietUninstallString)".Trim()
+                Uninstall = "$($values.UninstallString)".Trim()
             }
         }
     }
@@ -369,6 +400,40 @@ function Get-PackageDefault {
     @{ Install = $commands.Install; Uninstall = $commands.Uninstall; ProductCode = "$productCode"; MsiSetup = (Get-SetupKind $setup) -eq 'msi' }
 }
 
+# Where the runner finds the script of a detection or requirement rule. app.json names it as
+# Publish-IntuneWinApp reads it: beside app.json, by a path from there, or by its full path. It
+# is uploaded to Intune as script content, so it need not be in the package at all, and the
+# studio's Browse button takes one from anywhere. A script in the package folder is in the copy
+# the test runs from; one kept anywhere else is not, and used to be looked for there all the
+# same - the rule then never found the app, whatever was installed. So that one is put beside the
+# copy, in the folder only SYSTEM and administrators can change, and the rule comes back with
+# scriptPath saying where its script is. One that is not there stops the test, as it stops a
+# publish. A rule that is no script rule comes back as it is.
+function Resolve-TestRuleScript {
+    param($Rule, [Parameter(Mandatory)][string]$SourceFolder, [Parameter(Mandatory)][string]$Work, [string]$Label = 'detection')
+    if (-not $Rule -or "$($Rule.type)" -ne 'script') { return $Rule }
+    $file = "$($Rule.scriptFile)".Trim()
+    if (-not $file) { throw "The $Label rule in app.json names no script. Nothing was run." }
+    $full = if ([IO.Path]::IsPathRooted($file)) { $file } else { Join-Path $SourceFolder $file }
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        throw "The $Label script $file was not found. A name without a path is looked for beside app.json. Nothing was run."
+    }
+    $full = (Resolve-Path -LiteralPath $full).ProviderPath
+    $root = $SourceFolder.TrimEnd('\') + '\'
+    $resolved = [ordered]@{}
+    foreach ($property in $Rule.PSObject.Properties) { $resolved[$property.Name] = $property.Value }
+    if ($full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        $resolved.scriptPath = Join-Path (Join-Path $Work 'package') $full.Substring($root.Length)
+    }
+    else {
+        $beside = Join-Path $Work 'rules'
+        $null = New-Item -ItemType Directory -Path $beside -Force
+        $resolved.scriptPath = Join-Path $beside ('{0}-{1}' -f @(Get-ChildItem -LiteralPath $beside -File).Count, [IO.Path]::GetFileName($full))
+        Copy-Item -LiteralPath $full -Destination $resolved.scriptPath -Force
+    }
+    [pscustomobject]$resolved
+}
+
 # As Intune judges it: the exit code first - a failure is a failure whatever the detection finds
 # afterwards - and only after a successful one, the detection rule. What counts as success, retry
 # or failure are the return codes the package is published with (Get-PackageReturnCode).
@@ -402,6 +467,37 @@ function Write-TestOutcome {
     foreach ($entry in $Outcome.ArpAdded) { Write-Host ("  Apps and features, {0}: {1} {2}  [{3}]" -f $entry.Change, $entry.DisplayName, $entry.DisplayVersion, $entry.KeyPath) }
     foreach ($entry in $Outcome.ArpRemoved) { Write-Host ("  Apps and features, removed: {0} {1}" -f $entry.DisplayName, $entry.DisplayVersion) }
     if ($Outcome.LogTail) { Write-Host '  --- WinGet runner log (last lines) ---'; $Outcome.LogTail | ForEach-Object { Write-Host "  $_" } }
+}
+
+# -WriteDetection: the detection rule written into app.json from the entry the install added -
+# the one the studio offers (Get-TestDetectionOffer) - or why none was. Done where the test was
+# started: after -Elevate, by the PowerShell that asked for it, so app.json stays the packager's
+# own file and not the administrator's. Says what it did; returns nothing.
+function Write-TestDetection {
+    param([Parameter(Mandatory)]$Outcome, [Parameter(Mandatory)][string]$SourceFolder)
+    $entry = Get-TestDetectionOffer -Outcome $Outcome
+    $added = @($Outcome.ArpAdded | Where-Object { $_.Change -eq 'added' })
+    $said = if ($entry) {
+                try { @(Set-ManifestDetection -Folder $SourceFolder -Entry $entry) }
+                catch { @("No detection rule written: $($_.Exception.Message)") }
+            }
+            elseif ($Outcome.Action -ne 'Install') { @('No detection rule written: -WriteDetection writes one after an install.') }
+            elseif (-not $Outcome.Ran) { @('No detection rule written: nothing was installed, so there is nothing to write it from.') }
+            elseif ($Outcome.DetectedAfter) { @('No detection rule written: the rule app.json has already found the app.') }
+            elseif ($null -eq $Outcome.ExitCode -or [int]$Outcome.ExitCode -notin 0, 1707, 3010, 1641) {
+                @('No detection rule written: the install did not succeed, so what it left is no app to detect.')
+            }
+            elseif (-not $added.Count) {
+                @('No detection rule written: the install added nothing to Apps and features, so there is no entry to write it from. ' +
+                  "A file rule on the program's .exe (its file version) is the way for an app like this.")
+            }
+            else {
+                @("No detection rule written: the install added $($added.Count) entries to Apps and features, and which one is the app is yours to say:") +
+                @($added | ForEach-Object { "    $($_.DisplayName) $($_.DisplayVersion)  [$($_.KeyPath)]$(if ($_.Is32Bit) { ' (32-bit)' })" }) +
+                @('  Write the rule from one of them into app.json, or open the folder in Packwright and use Find the app on this computer.')
+            }
+    $written = [bool]$entry -and $said[0] -notlike 'No detection rule written*'
+    foreach ($line in $said) { Write-Host "  $line" -ForegroundColor $(if ($written) { 'Cyan' } else { 'Yellow' }) }
 }
 
 # One argument of a command line, quoted the way Windows splits it again: the backslashes before
@@ -476,14 +572,18 @@ function Test-IntuneWinApp {
         [switch]$Force,
         [string]$ResultPath,
         [int]$TimeoutMinutes = 60,
-        [switch]$Elevate
+        [switch]$Elevate,
+        [switch]$WriteDetection
     )
     $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         if ($Elevate) {
             $elevated = @{ SourceFolder = $SourceFolder; Action = $Action; Force = $Force; ResultPath = $ResultPath }
             if ($PSBoundParameters.ContainsKey('TimeoutMinutes')) { $elevated.TimeoutMinutes = $TimeoutMinutes }
-            return Invoke-ElevatedTest @elevated
+            $outcome = Invoke-ElevatedTest @elevated
+            # Here, not in the elevated window: app.json stays the packager's own file
+            if ($WriteDetection) { Write-TestDetection -Outcome $outcome -SourceFolder (Resolve-Path -LiteralPath $SourceFolder).ProviderPath }
+            return $outcome
         }
         throw ('The test runs the package as SYSTEM through a scheduled task, which needs an elevated PowerShell. Start it as administrator, ' +
                'or add -Elevate to have Windows ask for administrator rights.')
@@ -532,6 +632,18 @@ function Test-IntuneWinApp {
     $work = Join-Path $testRoot $stamp
     $package = Join-Path $work 'package'
     $null = New-Item -ItemType Directory -Path $package -Force
+    # The scripts the rules name, where the runner will find them (Resolve-TestRuleScript). Before
+    # the package is copied: a script that is not there stops the test with nothing copied or run.
+    try {
+        $detection = Resolve-TestRuleScript -Rule $detection -SourceFolder $SourceFolder -Work $work -Label 'detection'
+        $requirements = @(foreach ($requirement in @($manifest.requirements)) {
+            if ($requirement) { Resolve-TestRuleScript -Rule $requirement -SourceFolder $SourceFolder -Work $work -Label 'requirement' }
+        })
+    }
+    catch {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
     # By literal path: a folder named 'App [x64]' is a wildcard pattern to -Path, and matches nothing
     Get-ChildItem -LiteralPath $SourceFolder -Force | Copy-Item -Destination $package -Recurse -Force
     if ($userName) {
@@ -540,7 +652,7 @@ function Test-IntuneWinApp {
     }
     $plan = [ordered]@{
         Action = $Action; Force = [bool]$Force; TimeoutMinutes = $TimeoutMinutes
-        Detection = $detection; Requirements = @($manifest.requirements)
+        Detection = $detection; Requirements = $requirements
     }
     # With a byte order mark, so the runner under Windows PowerShell 5.1 reads them as UTF-8
     $withBom = [Text.UTF8Encoding]::new($true)
@@ -554,12 +666,26 @@ function Test-IntuneWinApp {
     $before = Get-ArpSnapshot -UserSid $userSid
 
     $taskName = "Packwright test $stamp"
-    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $taskAction = New-ScheduledTaskAction -Execute $shell -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Work "{1}"' -f (Join-Path $work 'run.ps1'), $work)
-    $taskPrincipal = if ($userName) { New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Limited }
-                     else { New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
-    $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes($TimeoutMinutes + 10))
-    $null = Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $taskPrincipal -Settings $taskSettings -Force
+    # The task scheduler is reached through CIM. When it cannot be, nothing has run: the copy of
+    # the package is removed rather than left in ProgramData, where only an administrator can
+    # remove it. It has been seen to fail with 'Cannot connect to CIM server. The specified
+    # process is not part of a job.' when -Elevate was used from a terminal inside another app -
+    # an AI agent's - while the same test passed in PowerShell started as administrator from the
+    # Start menu.
+    try {
+        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $taskAction = New-ScheduledTaskAction -Execute $shell -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Work "{1}"' -f (Join-Path $work 'run.ps1'), $work)
+        $taskPrincipal = if ($userName) { New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Limited }
+                         else { New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
+        $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes($TimeoutMinutes + 10))
+        $null = Register-ScheduledTask -TaskName $taskName -Action $taskAction -Principal $taskPrincipal -Settings $taskSettings -Force
+    }
+    catch {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        $reason = $_.Exception.Message
+        throw ("The scheduled task the test runs in could not be created: $reason Nothing was installed." +
+               $(if ($reason -like '*CIM*') { ' Start PowerShell 7 as administrator from the Start menu and run the test there, without -Elevate.' } else { '' }))
+    }
     $resultFile = Join-Path $work 'result.json'
     try {
         Start-ScheduledTask -TaskName $taskName
@@ -632,6 +758,7 @@ function Test-IntuneWinApp {
     Remove-Item -LiteralPath $package -Recurse -Force -ErrorAction SilentlyContinue
 
     Write-TestOutcome -Outcome $outcome
+    if ($WriteDetection) { Write-TestDetection -Outcome $outcome -SourceFolder $SourceFolder }
     $outcome
 }
 
@@ -639,7 +766,8 @@ function Test-IntuneWinApp {
 if ($PSBoundParameters.ContainsKey('SourceFolder')) {
     $exitCode = 0
     try {
-        $testArgs = @{ SourceFolder = $SourceFolder; Action = $Action; Force = $Force; ResultPath = $ResultPath; Elevate = $Elevate }
+        $testArgs = @{ SourceFolder = $SourceFolder; Action = $Action; Force = $Force; ResultPath = $ResultPath; Elevate = $Elevate
+                       WriteDetection = $WriteDetection }
         # Only a time limit that was given: without one, app.json's maxRunTimeInMinutes decides
         if ($PSBoundParameters.ContainsKey('TimeoutMinutes')) { $testArgs.TimeoutMinutes = $TimeoutMinutes }
         $outcome = Test-IntuneWinApp @testArgs

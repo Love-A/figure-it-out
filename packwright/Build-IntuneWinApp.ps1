@@ -71,7 +71,7 @@
     File Name : Build-IntuneWinApp.ps1, with Packwright.Package.ps1 next to it
 
     Version history
-    2026-11-17 - 2.8 - Packwright.Package.ps1 reads what an installer can be given, for the studio's list; a build is unchanged
+    2026-12-14 - 2.8 - New-InstallerPackage.ps1: a package folder from a vendor installer, on the command line
     2026-11-10 - 2.7 - A switch's value and Windows' own tools are not files missing from the package; the downloaded IntuneWinAppUtil.exe is checked
     2026-11-09 - 2.6 - Get-Help shows this help, not only the syntax
     2026-11-03 - 2.5 - The setup file chosen as the studio chooses it, app.json's install command first
